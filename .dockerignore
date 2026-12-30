@@ -6,5 +6,6 @@ tests
 ct
 install
 json
+scores
 *.md
 !app/**

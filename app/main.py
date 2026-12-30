@@ -28,9 +28,11 @@ from fastapi.responses import FileResponse, PlainTextResponse
 from pydantic import BaseModel, HttpUrl
 
 import analysis
+import scores
 
 DATA_DIR = Path(os.getenv("DEMUX_DATA_DIR", "/var/lib/demucs-api"))
 JOBS_DIR = DATA_DIR / "jobs"
+SCORES_DIR = DATA_DIR / "scores"
 DB_PATH = DATA_DIR / "jobs.db"
 APP_DIR = Path(__file__).resolve().parent
 # The API's version, as app/VERSION says (reported by /api/v1/health since 1.6).
@@ -102,6 +104,7 @@ def _add_column(conn: sqlite3.Connection, columns: set[str], name: str, declarat
 
 def init_db() -> None:
     JOBS_DIR.mkdir(parents=True, exist_ok=True)
+    SCORES_DIR.mkdir(parents=True, exist_ok=True)
     with db() as conn:
         conn.execute("""
             CREATE TABLE IF NOT EXISTS jobs (
@@ -164,6 +167,22 @@ def init_db() -> None:
                 delivered_at REAL
             )
         """)
+        # Sheet music PDFs (since 1.12, issue #28); their webhooks are in notifications, by their id.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS scores (
+                id TEXT PRIMARY KEY,
+                status TEXT NOT NULL,
+                source_name TEXT NOT NULL,
+                created_at REAL NOT NULL,
+                updated_at REAL NOT NULL,
+                completed_at REAL,
+                error TEXT,
+                converter_json TEXT,
+                callback_url TEXT,
+                callback_secret TEXT
+            )
+        """)
+        conn.execute("UPDATE scores SET status='queued' WHERE status='processing'")
 
 
 def auth(x_api_key: Annotated[str | None, Header()] = None) -> None:
@@ -352,12 +371,12 @@ def create_job(
     return jid
 
 
-async def save_upload(upload: UploadFile, dest: Path) -> None:
+async def save_upload(upload: UploadFile, dest: Path, limit: int = MAX_UPLOAD) -> None:
     total = 0
     with dest.open("wb") as out:
         while chunk := await upload.read(1024 * 1024):
             total += len(chunk)
-            if total > MAX_UPLOAD:
+            if total > limit:
                 out.close()
                 dest.unlink(missing_ok=True)
                 raise HTTPException(413, "Upload too large")
@@ -564,16 +583,18 @@ def webhook_payload(job_id: str, event: str) -> dict:
 
 def enqueue_notification(job_id: str, event: str) -> None:
     row = get_job(job_id)
-    if not row["callback_url"]:
-        return
-    payload = webhook_payload(job_id, event)
+    if row["callback_url"]:
+        store_notification(row, event, webhook_payload(job_id, event))
+
+
+def store_notification(row: sqlite3.Row, event: str, payload: dict) -> None:
     now = time.time()
     with db() as conn:
         conn.execute("""
             INSERT INTO notifications(job_id,event,url,secret,payload_json,status,attempts,next_attempt,created_at)
             VALUES(?,?,?,?,?,'pending',0,?,?)
         """, (
-            job_id, event, row["callback_url"], row["callback_secret"],
+            row["id"], event, row["callback_url"], row["callback_secret"],
             json.dumps(payload, separators=(",", ":")), now, now,
         ))
 
@@ -687,6 +708,78 @@ def process_stage(job_id: str, quality: Literal["fast", "hq"]) -> None:
         enqueue_notification(job_id, f"{quality}.failed")
 
 
+def get_score(score_id: str) -> sqlite3.Row:
+    with db() as conn:
+        row = conn.execute("SELECT * FROM scores WHERE id=?", (score_id,)).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Score not found")
+    return row
+
+
+SCORE_FILES = {"score.musicxml": "application/vnd.recordare.musicxml+xml", "review.json": "application/json"}
+
+
+def public_score(row: sqlite3.Row) -> dict:
+    done = row["status"] == "completed"
+    return {
+        "id": row["id"],
+        "status": row["status"],
+        "source_name": row["source_name"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+        "completed_at": row["completed_at"],
+        "error": row["error"],
+        "converter": json.loads(row["converter_json"]) if row["converter_json"] else None,
+        "files": [
+            {"name": name, "download_url": public_url(f"/api/v1/scores/{row['id']}/files/{name}")}
+            for name in SCORE_FILES
+        ] if done else [],
+        "callback_configured": bool(row["callback_url"]),
+    }
+
+
+def process_score(score_id: str) -> None:
+    with db() as conn:
+        conn.execute("UPDATE scores SET status='processing',updated_at=? WHERE id=?", (time.time(), score_id))
+    folder = SCORES_DIR / score_id
+    try:
+        words = folder / "song.cho"
+        found = scores.convert(
+            (folder / "score.pdf").read_bytes(), get_score(score_id)["source_name"],
+            words.read_text(encoding="utf-8") if words.exists() else None,
+        )
+        (folder / "score.musicxml").write_text(found["musicxml"], encoding="utf-8")
+        (folder / "review.json").write_text(json.dumps(found["review"], ensure_ascii=False), encoding="utf-8")
+        result = ("completed", time.time(), None, json.dumps(found["converter"]))
+    except scores.NotConverted as exc:
+        result = ("failed", None, str(exc)[:4000], None)
+    except Exception as exc:
+        analysis.log.exception("score %s failed", score_id)
+        result = ("failed", None, str(exc)[:4000], None)
+    with db() as conn:
+        conn.execute(
+            "UPDATE scores SET status=?,completed_at=?,error=?,converter_json=?,updated_at=? WHERE id=?",
+            (*result, time.time(), score_id),
+        )
+    row = get_score(score_id)
+    if row["callback_url"]:
+        event = f"score.{row['status']}"
+        store_notification(row, event, {
+            "event": event,
+            "score_id": score_id,
+            "timestamp": datetime.now(TIMEZONE).isoformat(),
+            "score": public_score(row),
+        })
+
+
+async def enqueue_score(score_id: str) -> None:
+    """In the audio jobs' queue, so the two never compete for the processor; before HQ passes, like an analysis."""
+    async with queue_lock:
+        if (score_id, "score") not in queued_work:
+            queued_work.add((score_id, "score"))
+            await work_queue.put((5, time.time(), score_id, "score"))
+
+
 async def enqueue_work(job_id: str, quality: Literal["fast", "hq"]) -> None:
     key = (job_id, quality)
     async with queue_lock:
@@ -705,6 +798,10 @@ async def worker() -> None:
         async with queue_lock:
             queued_work.discard((job_id, quality))
         try:
+            if quality == "score":
+                if get_score(job_id)["status"] == "queued":
+                    await asyncio.to_thread(process_score, job_id)
+                continue
             row = get_job(job_id)
             expected = row[f"{quality}_status"]
             if expected in {"queued", "scheduled"}:
@@ -724,6 +821,7 @@ async def scheduler_loop() -> None:
             fast_rows = conn.execute(
                 "SELECT id FROM jobs WHERE fast_status='queued' ORDER BY created_at"
             ).fetchall()
+            score_rows = conn.execute("SELECT id FROM scores WHERE status='queued' ORDER BY created_at").fetchall()
             hq_rows = []
             if hq_window_open():
                 hq_rows = conn.execute("""
@@ -735,6 +833,8 @@ async def scheduler_loop() -> None:
                 """, (now,)).fetchall()
         for row in fast_rows:
             await enqueue_work(row["id"], "fast")
+        for row in score_rows:
+            await enqueue_score(row["id"])
         for row in hq_rows:
             await enqueue_work(row["id"], "hq")
         await asyncio.sleep(10)
@@ -799,6 +899,18 @@ async def cleanup_loop() -> None:
                 shutil.rmtree(JOBS_DIR / row["id"], ignore_errors=True)
                 conn.execute("DELETE FROM notifications WHERE job_id=?", (row["id"],))
                 conn.execute("DELETE FROM jobs WHERE id=?", (row["id"],))
+            old_scores = conn.execute(
+                "SELECT id FROM scores WHERE status IN ('completed','failed') AND updated_at < ?", (cutoff,)
+            ).fetchall()
+        for row in old_scores:
+            remove_score(row["id"])
+
+
+def remove_score(score_id: str) -> None:
+    shutil.rmtree(SCORES_DIR / score_id, ignore_errors=True)
+    with db() as conn:
+        conn.execute("DELETE FROM notifications WHERE job_id=?", (score_id,))
+        conn.execute("DELETE FROM scores WHERE id=?", (score_id,))
 
 
 @asynccontextmanager
@@ -815,7 +927,7 @@ async def lifespan(_: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="Songverse Sonic", version="1.11.0", lifespan=lifespan)
+app = FastAPI(title="Songverse Sonic", version="1.12.0", lifespan=lifespan)
 
 
 class StageRequest(BaseModel):
@@ -886,6 +998,7 @@ def health():
         "timezone": str(TIMEZONE),
         "hq_window": {"start_hour": HQ_START_HOUR, "end_hour": HQ_END_HOUR},
         "analysis": analysis_info(),
+        "scores": scores.info(),
     }
 
 
@@ -898,6 +1011,7 @@ def models():
         "devices": sorted(ALLOWED_DEVICES),
         "default_device": DEFAULT_DEVICE,
         "analysis": analysis_info(),
+        "scores": scores.info(),
     }
 
 
@@ -1070,3 +1184,61 @@ def delete_job(job_id: str):
         conn.execute("DELETE FROM notifications WHERE job_id=?", (job_id,))
         conn.execute("DELETE FROM jobs WHERE id=?", (job_id,))
     return {"id": job_id, "deleted": True}
+
+
+@app.post("/api/v1/scores", dependencies=[Depends(auth)], status_code=202)
+async def upload_score(
+    file: UploadFile = File(...),
+    chordpro: str | None = Form(None),
+    callback_url: str | None = Form(None),
+    callback_secret: str | None = Form(None),
+):
+    if not scores.URL:
+        raise HTTPException(400, "Sheet music isn't converted on this server: set DEMUX_SCORES_URL")
+    if callback_url:
+        validate_remote_url(callback_url, ALLOW_PRIVATE_CALLBACK_URLS, "callback")
+    if chordpro and len(chordpro.encode("utf-8")) > scores.MAX_CHORDPRO_BYTES:
+        raise HTTPException(400, f"chordpro must be at most {scores.MAX_CHORDPRO_BYTES // 1024} KB")
+    sid = str(uuid.uuid4())
+    folder = SCORES_DIR / sid
+    folder.mkdir(parents=True)
+    try:
+        await save_upload(file, folder / "score.pdf", scores.MAX_UPLOAD)
+        with (folder / "score.pdf").open("rb") as pdf:
+            if b"%PDF-" not in pdf.read(1024):
+                raise HTTPException(400, "This file isn't a PDF")
+        if chordpro and chordpro.strip():
+            (folder / "song.cho").write_text(chordpro, encoding="utf-8")
+        now = time.time()
+        with db() as conn:
+            conn.execute("""
+                INSERT INTO scores(id,status,source_name,created_at,updated_at,callback_url,callback_secret)
+                VALUES(?,'queued',?,?,?,?,?)
+            """, (sid, Path(file.filename or "score.pdf").stem, now, now, callback_url, callback_secret))
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+    await enqueue_score(sid)
+    return public_score(get_score(sid))
+
+
+@app.get("/api/v1/scores/{score_id}", dependencies=[Depends(auth)])
+def score_status(score_id: str):
+    return public_score(get_score(score_id))
+
+
+@app.get("/api/v1/scores/{score_id}/files/{filename}", dependencies=[Depends(auth)])
+def score_file(score_id: str, filename: str):
+    row = get_score(score_id)
+    path = SCORES_DIR / row["id"] / filename
+    if filename not in SCORE_FILES or row["status"] != "completed" or not path.is_file():
+        raise HTTPException(404, "File not found")
+    return FileResponse(path, filename=filename, media_type=SCORE_FILES[filename])
+
+
+@app.delete("/api/v1/scores/{score_id}", dependencies=[Depends(auth)])
+def delete_score(score_id: str):
+    if get_score(score_id)["status"] == "processing":
+        raise HTTPException(409, "Cannot delete a score while it is converted")
+    remove_score(score_id)
+    return {"id": score_id, "deleted": True}

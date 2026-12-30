@@ -1,6 +1,6 @@
 # Songverse Sonic API
 
-API version: **1.11.0**
+API version: **1.12.0**
 
 The service provides asynchronous Demucs stem separation with an optional two-stage workflow:
 
@@ -91,7 +91,7 @@ Example response:
 {
   "status": "ok",
   "service": "songverse-sonic",
-  "version": "1.11.0",
+  "version": "1.12.0",
   "queue_depth": 0,
   "queued_fast": 0,
   "scheduled_hq": 3,
@@ -108,12 +108,17 @@ Example response:
     "enabled": true, "backend": "librosa", "chords": "btc",
     "parts": ["rhythm", "key", "sections", "chords"], "analysis_only": true, "lyrics": true,
     "alternatives": true, "hints": true
-  }
+  },
+  "scores": { "enabled": true, "available": true, "converter": { "name": "jem2xml", "version": 14 } }
 }
 ```
 
 `service` and `version` (since 1.6) say what is answering and which API version it speaks, so a client
 can check a server before using it (Songverse's **Test connection**). An older server leaves them out.
+
+`scores` (since 1.12) says whether [sheet music](#sheet-music) can be converted: `enabled` when a converter is
+configured, `available` when it answered in the last 30 seconds or so, and its `version`. When that version is
+higher than the one a sheet was made with, converting its PDF again may give a better one.
 
 ## Models and devices
 
@@ -419,7 +424,7 @@ Since v1.4 a job carries an optional, top-level `analysis` block (next to `fast`
     "time_signature": [{ "numerator": 3, "denominator": 4, "score": 0.47 }],
     "key": [{ "name": "Em", "score": 0.44 }]
   },
-  "engines": { "rhythm": "librosa@1.11.0", "key": "librosa@1.11.0", "sections": "librosa-lyrics@1.11.0", "chords": "btc@1673d23f8f9a" }
+  "engines": { "rhythm": "librosa@1.12.0", "key": "librosa@1.12.0", "sections": "librosa-lyrics@1.12.0", "chords": "btc@1673d23f8f9a" }
 }
 ```
 
@@ -588,6 +593,75 @@ The input file, local outputs and notification records are removed. Objects alre
 
 ---
 
+# Sheet music
+
+Since 1.12. A sheet music PDF becomes MusicXML, with a report of the places to check. It needs the converter, a
+separate program (`scores/`), and its address in `DEMUX_SCORES_URL`: see `scores` in [Health](#health).
+
+## Send a PDF
+
+```http
+POST /api/v1/scores
+X-API-Key: YOUR_API_KEY
+Content-Type: multipart/form-data
+```
+
+| Field | Required | Description |
+| --- | --- | --- |
+| `file` | yes | The PDF, 50 MB at most (`DEMUX_SCORES_MAX_UPLOAD_MB`). Its name is kept: a number in it is taken for the song's |
+| `chordpro` | no | The song's ChordPro text, 256 KB at most: corrects the words and chords read on a picture |
+| `callback_url`, `callback_secret` | no | As for the other jobs (see [Webhooks](#webhooks)) |
+
+It answers 202 with the score, `400` when the file isn't a PDF or this server doesn't convert, and `413` when it's
+too large. Scores wait in the same queue as the audio jobs, after the separations and before the HQ passes.
+
+## Its status
+
+```http
+GET /api/v1/scores/{score_id}
+```
+
+```json
+{
+  "id": "5a0c1c0e-58a5-4f0c-9d5c-3c1c1f1f7a55",
+  "status": "completed",
+  "source_name": "0217 Nous",
+  "created_at": 1798640000.0,
+  "updated_at": 1798640031.0,
+  "completed_at": 1798640031.0,
+  "error": null,
+  "converter": { "name": "jem2xml", "version": 14 },
+  "files": [
+    { "name": "score.musicxml", "download_url": "/api/v1/scores/5a0c1c0e-58a5-4f0c-9d5c-3c1c1f1f7a55/files/score.musicxml" },
+    { "name": "review.json", "download_url": "/api/v1/scores/5a0c1c0e-58a5-4f0c-9d5c-3c1c1f1f7a55/files/review.json" }
+  ],
+  "callback_configured": false
+}
+```
+
+`status` is `queued`, `processing`, `completed` or `failed`; `error` then says why in words (no music on the pages,
+a password, a converter that can't be reached).
+
+## Its files
+
+`GET /api/v1/scores/{score_id}/files/score.musicxml` is the sheet. `review.json` is the report:
+
+- `source`: `digital` (the music was read from what the PDF draws) or `picture` (it was recognised).
+- `bars`: where each bar is on the PDF: `bar` (its position, from 0), `page` (from 1) and `box` (left, top, width and
+  height, as fractions of the page).
+- `places`: what to look at: `kind`, `message` (in English), `check` (`false` when only for information), and where
+  known `bar` or `bars`, `part`, `staff`, `verse`, `page`, `box` and `values`.
+- `converter`: its name and version.
+
+An empty `places` means nothing was noticed, not that the sheet is right.
+
+## Delete it
+
+`DELETE /api/v1/scores/{score_id}` removes it and its files (`409` while it is converted). Scores are otherwise
+removed after `DEMUX_JOB_TTL_HOURS`, like jobs.
+
+---
+
 # Webhooks
 
 When `callback_url` is supplied, the API can emit:
@@ -598,6 +672,8 @@ fast.failed
 hq.started
 hq.completed
 hq.failed
+score.completed
+score.failed
 ```
 
 Example payload:
@@ -618,6 +694,9 @@ Example payload:
 ```
 
 The `job` object is the same as in `GET /api/v1/jobs/{id}`, including `analysis`.
+
+The two `score.*` events (since 1.12) carry `score_id` and `score`, the same as `GET /api/v1/scores/{id}`, in place
+of `job_id` and `job`.
 
 ## Webhook signatures
 

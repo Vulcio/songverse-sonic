@@ -29,6 +29,61 @@ jobs:
       # One bash -n per script: given several paths, bash parses only the first (issue #12).
       - run: for f in ct/*.sh install/*.sh docker/*.sh; do bash -n "$f" || exit 1; done
 
+  # The sheet music converter's own image (scores/, AGPL-3.0). Its build reads a sheet, so it's known to convert.
+  scores-image:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    env:
+      PUBLISH: ${{ github.event_name == 'push' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/metadata-action@v5
+        id: tags
+        with:
+          images: ghcr.io/${{ github.repository_owner }}/songverse-sonic-scores
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=sha
+      - uses: docker/setup-buildx-action@v3
+      - if: env.PUBLISH == 'true'
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/build-push-action@v6
+        with:
+          context: scores
+          load: true
+          tags: songverse-sonic-scores:test
+          cache-from: type=gha,scope=scores
+          cache-to: type=gha,mode=max,scope=scores
+      # As Compose runs it: nothing to write to but /tmp, and no network but its own port.
+      - run: |
+          docker run -d --name scores --read-only --tmpfs /tmp --cap-drop ALL -p 127.0.0.1:8001:8001 songverse-sonic-scores:test
+          for i in $(seq 1 30); do curl -fsS http://127.0.0.1:8001/health && break; sleep 1; done
+          curl -fsS -F file=@scores/tests/one-voice.pdf http://127.0.0.1:8001/convert > sheet.json || { docker logs scores; exit 1; }
+          python3 - <<'PY'
+          import json, re
+          sheet = json.load(open("sheet.json"))
+          notes = re.findall(r"<step>(\w)</step>", sheet["musicxml"])
+          assert notes == list("CDEFGGGAGFDC" * 2), notes
+          assert len(sheet["review"]["bars"]) == 8 and sheet["review"]["source"] == "picture", sheet["review"]
+          PY
+          docker image ls songverse-sonic-scores
+      - if: env.PUBLISH == 'true'
+        uses: docker/build-push-action@v6
+        with:
+          context: scores
+          push: true
+          tags: ${{ steps.tags.outputs.tags }}
+          labels: ${{ steps.tags.outputs.labels }}
+          cache-from: type=gha,scope=scores
+
   image:
     needs: test
     runs-on: ubuntu-latest

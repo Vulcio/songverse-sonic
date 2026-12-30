@@ -1,6 +1,8 @@
 # Songverse Sonic with Docker Compose. Copy .env.example to .env, set DEMUX_API_KEY, then:
 #   docker compose up -d                 # CPU
 #   docker compose --profile gpu up -d   # NVIDIA GPU (needs the NVIDIA container toolkit)
+# Sheet music PDFs to MusicXML too: set DEMUX_SCORES_URL=http://scores:8001 in .env, and add
+#   --profile scores   (after --profile cpu or --profile gpu)
 services:
   sonic:
     image: ghcr.io/bricedupuy/songverse-sonic:latest
@@ -21,6 +23,18 @@ services:
       resources:
         reservations:
           devices: [{ driver: nvidia, count: 1, capabilities: [gpu] }]
+
+  # The sheet music converter (AGPL-3.0, scores/README.md): for Sonic alone, so no port is published.
+  scores:
+    image: ghcr.io/bricedupuy/songverse-sonic-scores:latest
+    profiles: ["scores"]
+    environment:
+      SCORES_KEY: ${DEMUX_SCORES_KEY:-}
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
 
 volumes:
   sonic-data:

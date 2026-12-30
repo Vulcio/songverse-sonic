@@ -167,4 +167,4 @@ def test_hints_that_can_t_be_read_are_refused(main):
 def test_health_says_alternatives_and_hints(main):
     info = main.health()["analysis"]
     assert info["alternatives"] is True and info["hints"] is True
-    assert main.health()["version"] == "1.11.0"
+    assert main.health()["version"] == "1.12.0"

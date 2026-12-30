@@ -1,0 +1,7 @@
+homr[cpu]==1.0.0
+pymupdf==2.3
+fonttools
+pillow
+fastapi
+uvicorn
+python-multipart

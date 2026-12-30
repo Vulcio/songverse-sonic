@@ -1,0 +1,217 @@
+"""Sheet music PDFs (issue #28): what the API takes and gives, with the converter played by a small server."""
+import asyncio
+import importlib
+import json
+import sys
+import threading
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+import pytest
+
+pytest.importorskip("fastapi")
+pytest.importorskip("boto3")
+from fastapi.testclient import TestClient  # noqa: E402
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "app"))
+KEY = {"X-API-Key": "k"}
+PDF = b"%PDF-1.4 a sheet"
+
+
+@pytest.fixture()
+def converter():
+    """What it was sent, and what it answers."""
+    class Handler(BaseHTTPRequestHandler):
+        def answer(self, status, body):
+            data = json.dumps(body).encode()
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+        def do_GET(self):
+            self.answer(200, {"status": "ok", "converter": {"name": "jem2xml", "version": 14}})
+
+        def do_POST(self):
+            server.got.append((self.headers.get("X-API-Key"), self.rfile.read(int(self.headers["Content-Length"]))))
+            self.answer(*server.reply)
+
+        def log_message(self, *args):
+            pass
+
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    server.got = []
+    server.reply = (200, {"converter": {"name": "jem2xml", "version": 14}, "musicxml": "<score-partwise/>",
+                          "review": {"version": 1, "places": []}})
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+def load(monkeypatch, tmp_path, url):
+    monkeypatch.setenv("DEMUX_API_KEY", "k")
+    monkeypatch.setenv("DEMUX_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("DEMUX_SCORES_URL", url)
+    monkeypatch.setenv("DEMUX_SCORES_KEY", "between-us")
+    importlib.reload(importlib.import_module("scores"))
+    main = importlib.reload(importlib.import_module("main"))
+    main.init_db()
+    return main
+
+
+@pytest.fixture()
+def main(monkeypatch, tmp_path, converter):
+    yield load(monkeypatch, tmp_path, f"http://127.0.0.1:{converter.server_port}")
+    monkeypatch.undo()
+    importlib.reload(sys.modules["scores"])
+
+
+def send(main, **data):
+    return TestClient(main.app).post("/api/v1/scores", headers=KEY, data=data, files={"file": ("0217 Nous.pdf", PDF)})
+
+
+def test_a_pdf_becomes_a_sheet_and_its_report(main, converter):
+    client = TestClient(main.app)
+    sent = send(main, chordpro="{title: Nous}")
+    assert sent.status_code == 202, sent.text
+    score = sent.json()
+    assert (score["status"], score["source_name"], score["files"]) == ("queued", "0217 Nous", [])
+    assert client.get(f"/api/v1/scores/{score['id']}/files/score.musicxml", headers=KEY).status_code == 404
+
+    main.process_score(score["id"])
+    key, body = converter.got[0]
+    assert key == "between-us" and PDF in body and b"{title: Nous}" in body and b"0217 Nous" in body
+    done = client.get(f"/api/v1/scores/{score['id']}", headers=KEY).json()
+    assert done["status"] == "completed" and done["converter"] == {"name": "jem2xml", "version": 14}
+    files = {f["name"]: client.get(f["download_url"], headers=KEY) for f in done["files"]}
+    assert files["score.musicxml"].text == "<score-partwise/>"
+    assert files["review.json"].json() == {"version": 1, "places": []}
+    # Only its results: not the PDF it was sent.
+    assert client.get(f"/api/v1/scores/{score['id']}/files/score.pdf", headers=KEY).status_code == 404
+
+    assert client.delete(f"/api/v1/scores/{score['id']}", headers=KEY).json()["deleted"] is True
+    assert client.get(f"/api/v1/scores/{score['id']}", headers=KEY).status_code == 404
+    assert not (main.SCORES_DIR / score["id"]).exists()
+
+
+def test_the_worker_converts_it(main):
+    sid = send(main).json()["id"]
+
+    async def until_done():
+        main.work_queue = asyncio.PriorityQueue()
+        main.queued_work.clear()
+        await main.enqueue_score(sid)
+        await main.enqueue_score(sid)
+        assert main.work_queue.qsize() == 1
+        work = asyncio.create_task(main.worker())
+        await asyncio.wait_for(main.work_queue.join(), 20)
+        work.cancel()
+
+    asyncio.run(until_done())
+    assert main.get_score(sid)["status"] == "completed"
+
+
+def test_what_the_converter_refuses_is_said(main, converter):
+    converter.reply = (422, {"detail": "This PDF is protected by a password"})
+    sid = send(main, callback_url="https://songverse.example/hook", callback_secret="s").json()["id"]
+    main.process_score(sid)
+    failed = main.public_score(main.get_score(sid))
+    assert (failed["status"], failed["error"], failed["files"]) == ("failed", "This PDF is protected by a password", [])
+    with main.db() as conn:
+        told = conn.execute("SELECT * FROM notifications WHERE job_id=?", (sid,)).fetchone()
+    assert told["event"] == "score.failed" and told["secret"] == "s"
+    assert json.loads(told["payload_json"])["score"] == failed
+
+
+def test_an_answer_that_is_not_one_fails_it(main, converter):
+    for reply in ((200, {"musicxml": 3}), (200, []), (500, ["no"])):
+        converter.reply = reply
+        sid = send(main).json()["id"]
+        main.process_score(sid)
+        assert main.get_score(sid)["status"] == "failed" and main.get_score(sid)["error"]
+
+
+def test_a_converter_that_is_away(monkeypatch, tmp_path):
+    main = load(monkeypatch, tmp_path, "http://127.0.0.1:9")
+    assert main.health()["scores"] == {"enabled": True, "available": False, "converter": None}
+    sid = send(main).json()["id"]
+    main.process_score(sid)
+    assert "can't be reached" in main.get_score(sid)["error"]
+
+
+def test_health_says_which_converter(main):
+    assert main.health()["scores"] == {"enabled": True, "available": True, "converter": {"name": "jem2xml", "version": 14}}
+    assert main.models()["scores"]["available"] is True
+
+
+def test_off_unless_set(monkeypatch, tmp_path):
+    main = load(monkeypatch, tmp_path, "")
+    assert main.health()["scores"] == {"enabled": False, "available": False, "converter": None}
+    assert send(main).status_code == 400
+
+
+def test_what_is_refused(main, monkeypatch):
+    client = TestClient(main.app)
+    assert client.post("/api/v1/scores", files={"file": ("a.pdf", PDF)}).status_code == 401
+    assert client.post("/api/v1/scores", headers=KEY, files={"file": ("a.pdf", b"RIFF")}).status_code == 400
+    assert send(main, chordpro="x" * (256 * 1024 + 1)).status_code == 400
+    assert send(main, callback_url="http://127.0.0.1/hook").status_code == 400
+    monkeypatch.setattr(main.scores, "MAX_UPLOAD", 4)
+    assert send(main).status_code == 413
+    assert list(main.SCORES_DIR.iterdir()) == []
+
+
+def test_a_restart_converts_it_again_and_a_running_one_stays(main):
+    sid = send(main).json()["id"]
+    with main.db() as conn:
+        conn.execute("UPDATE scores SET status='processing' WHERE id=?", (sid,))
+    assert TestClient(main.app).delete(f"/api/v1/scores/{sid}", headers=KEY).status_code == 409
+    main.init_db()
+    assert main.get_score(sid)["status"] == "queued"
+
+
+@pytest.fixture()
+def server(monkeypatch):
+    """The converter's own service (scores/server.py), its program replaced: it needs homr and PyMuPDF."""
+    monkeypatch.syspath_prepend(str(ROOT / "scores"))
+    monkeypatch.setenv("SCORES_KEY", "between-us")
+    sys.modules.pop("server", None)
+    return importlib.import_module("server")
+
+
+def test_the_converters_service(server, monkeypatch):
+    client = TestClient(server.app)
+    assert client.get("/health").json()["converter"] == {"name": "jem2xml", "version": server.VERSION}
+    file = {"file": ("0217.pdf", PDF)}
+    assert client.post("/convert", files=file).status_code == 401
+    key = {"X-API-Key": "between-us"}
+    seen = []
+
+    async def converts(source, out, *more):
+        seen.append(more)
+        Path(out).mkdir()
+        (Path(out) / "score.musicxml").write_text("<é/>", encoding="utf8")
+        (Path(out) / "review.json").write_text("{}")
+        return 0, ""
+
+    monkeypatch.setattr(server, "run", converts)
+    done = client.post("/convert", headers=key, files=file, data={"name": "--odd name", "chordpro": "{t: Nous}"})
+    assert done.json()["musicxml"] == "<é/>" and done.json()["review"] == {}
+    assert seen[0][0] == "--name=--odd name" and seen[0][1].startswith("--chordpro=")
+
+    async def refuses(*args):
+        return 3, "This PDF has no pages\n"
+
+    monkeypatch.setattr(server, "run", refuses)
+    refused = client.post("/convert", headers=key, files=file)
+    assert (refused.status_code, refused.json()["detail"]) == (422, "This PDF has no pages")
+
+
+def test_the_converters_service_stops_a_long_one(server, monkeypatch, tmp_path):
+    (tmp_path / "convert.py").write_text("import time; time.sleep(60)")
+    monkeypatch.setattr(server, "HERE", tmp_path)
+    monkeypatch.setattr(server, "TIMEOUT", 0.5)
+    long = TestClient(server.app).post("/convert", headers={"X-API-Key": "between-us"}, files={"file": ("a.pdf", PDF)})
+    assert long.status_code == 422 and "more than" in long.json()["detail"]

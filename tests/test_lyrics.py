@@ -237,7 +237,7 @@ def test_lyrics_too_long_are_refused(main):
 
 def test_health_says_lyrics_are_read(main):
     assert main.health()["analysis"]["lyrics"] is True
-    assert main.health()["version"] == "1.11.0"
+    assert main.health()["version"] == "1.12.0"
 
 
 def test_hint_and_name_kept_only_when_valid():

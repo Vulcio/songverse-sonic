@@ -42,6 +42,7 @@ curl -fsSL "$BASE_URL/app/analysis.py" -o "$APP_DIR/analysis.py"
 curl -fsSL "$BASE_URL/app/chords.py" -o "$APP_DIR/chords.py"
 curl -fsSL "$BASE_URL/app/rhythm.py" -o "$APP_DIR/rhythm.py"
 curl -fsSL "$BASE_URL/app/lyrics.py" -o "$APP_DIR/lyrics.py"
+curl -fsSL "$BASE_URL/app/scores.py" -o "$APP_DIR/scores.py"
 curl -fsSL "$BASE_URL/app/requirements.txt" -o "$APP_DIR/requirements.txt"
 curl -fsSL "$BASE_URL/app/VERSION" -o "$APP_DIR/VERSION"
 
@@ -141,6 +142,8 @@ DEMUX_ALLOW_PRIVATE_SOURCE_URLS=true
 DEMUX_ALLOW_PRIVATE_CALLBACK_URLS=false
 DEMUX_WEBHOOK_MAX_ATTEMPTS=5
 DEMUX_WEBHOOK_TIMEOUT_SECONDS=15
+DEMUX_SCORES_URL=
+DEMUX_SCORES_KEY=
 DEMUX_R2_ENABLED=false
 DEMUX_R2_ENDPOINT=
 DEMUX_R2_ACCESS_KEY_ID=

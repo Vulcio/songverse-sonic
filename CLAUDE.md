@@ -10,6 +10,9 @@ project with its own users, so its API stays general rather than shaped around S
 - `app/main.py`: the REST API, the job queue and scheduler, the worker, webhooks, R2/S3 upload.
 - `app/analysis.py`: the music analysis (librosa by default; `allin1` optional and off).
 - `app/chords.py`: chords (BTC, optional and off), chords on beats, bar lines from chord changes.
+- `app/scores.py`: sheet music PDFs, sent to the converter over HTTP (optional and off).
+- `scores/`: that converter, a separate program and image under AGPL-3.0. Nothing in `app/` imports it, and
+  nothing is copied from it into the MIT code.
 - `benchmarks/`: beats, bars and chords measured on annotated songs kept outside Git (issue #9).
 - `tests/`: the pytest suite. `synth.py` makes test audio, so no recordings live in the repository.
 - `ct/` and `install/`: the Proxmox host script and the in-LXC installer and updater, in the
@@ -30,6 +33,7 @@ pip install pytest librosa soundfile fastapi httpx boto3 python-multipart mir_ev
 pip install --index-url https://download.pytorch.org/whl/cpu torch   # the chord tests skip without it
 python -m pytest tests
 for f in ct/*.sh install/*.sh docker/*.sh; do bash -n "$f" || exit 1; done   # one script at a time
+docker build -t songverse-sonic-scores:test scores   # when scores/ changes
 docker build -t songverse-sonic:test .   # when the Dockerfile, docker/ or requirements change
 ```
 

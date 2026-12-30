@@ -57,6 +57,8 @@ app/main.py                      REST API, scheduler, worker and webhooks
 app/analysis.py                  Music analysis (tempo, key, sections)
 app/chords.py                    Chord recognition (BTC), chords on beats, bars from chord changes
 benchmarks/run.py                Benchmarks for beats, bars and chords on annotated songs
+app/scores.py                    Sheet music PDFs, sent to the converter
+scores/                          The sheet music converter: its own program, image and licence (AGPL-3.0)
 app/rhythm.py                    Standalone librosa rhythm calculations (existing baseline)
 tests/                           pytest suite
 app/requirements.txt             Python dependencies
@@ -220,6 +222,23 @@ How the default works: tempo from a harmonic comb over the autocorrelation of th
 
 All-In-One would give better downbeats and functional section labels. Because the licence of its weights is unspecified and it needs madmom and NATTEN (heavy to install), it is not installed or enabled by default. If you accept that after checking the licence yourself, install `allin1` in the venv and set `ANALYSIS_BACKEND=allin1`; the librosa backend still fills in anything it does not return, and any failure falls back to librosa. That path reuses the fast stems only when the fast model is `htdemucs` with four wav stems (otherwise it separates again, which takes minutes); it has not been exercised in this repository's tests.
 
+## Sheet music
+
+Sheet music PDFs can become MusicXML, with a report of the places to check (API 1.12, see API.md). It's off by
+default, because the converter is a separate program with its own licence ([`scores/`](scores/README.md)).
+
+With Docker Compose, set `DEMUX_SCORES_URL=http://scores:8001` in `.env`, then:
+
+```bash
+docker compose --profile cpu --profile scores up -d     # or --profile gpu --profile scores
+```
+
+In the Proxmox LXC, run the image `ghcr.io/bricedupuy/songverse-sonic-scores` where Docker is, set
+`DEMUX_SCORES_URL` to its address, and the same key in `DEMUX_SCORES_KEY` and the image's `SCORES_KEY`.
+
+It uses the CPU: about 10 seconds for a simple page that is a picture, and a second or two for music drawn by a
+notation program.
+
 ## Cloudflare R2
 
 R2 is optional. When enabled, fast and HQ results are uploaded separately:
@@ -344,7 +363,8 @@ The project follows the Community Scripts shape and user experience (`ct/`, `ins
 
 ## License
 
-MIT
+MIT, except the `scores/` folder and its image, which are under the [AGPL-3.0](scores/LICENSE). Sonic only
+sends that program a PDF over HTTP, and works without it.
 
 ## Tests
 
