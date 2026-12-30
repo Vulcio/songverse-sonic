@@ -209,6 +209,16 @@ def test_the_converters_service(server, monkeypatch):
     assert (refused.status_code, refused.json()["detail"]) == (422, "This PDF has no pages")
 
 
+def test_a_repeated_chorus_is_read_as_written_out(server, tmp_path, monkeypatch):
+    pytest.importorskip("numpy")
+    pytest.importorskip("PIL")
+    monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))
+    image = importlib.import_module("image")
+    song = tmp_path / "song.cho"
+    song.write_text("{start_of_verse}\n[C]Un\n{end_of_verse}\n{start_of_chorus: Refrain}\n[F]Oh\n{end_of_chorus}\n{chorus}\n{start_of_verse}\nDeux\n{end_of_verse}\n{chorus: Fin}\n")
+    assert image.Song(song).text == "unohohdeuxoh"
+
+
 def test_the_converters_service_stops_a_long_one(server, monkeypatch, tmp_path):
     (tmp_path / "convert.py").write_text("import time; time.sleep(60)")
     monkeypatch.setattr(server, "HERE", tmp_path)

@@ -52,9 +52,28 @@ def label(c):
     return c["root"] + c["acc"] + c["q"] + ("/" + c["bass"] + c["bacc"] if c["bass"] else "")
 
 
+def written_out(text):
+    """A ChordPro file with each {chorus} replaced by the chorus it repeats: the page has its words again."""
+    out = []
+    chorus = []
+    inside = False
+    for line in text.split("\n"):
+        if re.match(r"\s*\{(start_of_chorus|soc)\b", line):
+            inside, chorus = True, []
+        elif re.match(r"\s*\{(end_of_chorus|eoc)\b", line):
+            inside = False
+        elif inside:
+            chorus.append(line)
+        elif re.match(r"\s*\{chorus\s*[:}]", line):
+            out += chorus
+            continue
+        out.append(line)
+    return "\n".join(out)
+
+
 class Song:
     def __init__(s, path):
-        t = open(path, encoding="utf-8-sig", errors="replace").read().replace("\r", "")
+        t = written_out(open(path, encoding="utf-8-sig", errors="replace").read().replace("\r", ""))
         g = lambda k: [v.strip() for v in re.findall(r"\{%s:\s*(.*?)\}" % k, t)]
         s.title = (g("t") or g("title") or [""])[0]
         st = (g("st") or g("subtitle") or [""])[0].split(" - ")
