@@ -18,7 +18,7 @@ project with its own users, so its API stays general rather than shaped around S
 - `ct/` and `install/`: the Proxmox host script and the in-LXC installer and updater, in the
   Community Scripts style. `json/demucs-api.json` is their metadata.
 - `Dockerfile`, `docker/entrypoint.sh`, `docker-compose.yml`, `.env.example`: the Docker images (CPU,
-  and CUDA with `--build-arg TORCH=cu130`), published to `ghcr.io/bricedupuy/songverse-sonic` by
+  and CUDA with `--build-arg TORCH=cu130`), published to `ghcr.io/vulcio/songverse-sonic` by
   `.github/workflows/ci.yml` from `main` and tags.
 - `API.md`: the API's documentation, the contract its clients rely on.
 

@@ -5,7 +5,7 @@
 #   --profile scores   (after --profile cpu or --profile gpu)
 services:
   sonic:
-    image: ghcr.io/bricedupuy/songverse-sonic:latest
+    image: ghcr.io/vulcio/songverse-sonic:latest
     profiles: ["", "cpu"]
     env_file: .env
     ports: ["8000:8000"]
@@ -13,7 +13,7 @@ services:
     restart: unless-stopped
 
   sonic-gpu:
-    image: ghcr.io/bricedupuy/songverse-sonic:cuda
+    image: ghcr.io/vulcio/songverse-sonic:cuda
     profiles: ["gpu"]
     env_file: .env
     ports: ["8000:8000"]
@@ -26,7 +26,7 @@ services:
 
   # The sheet music converter (AGPL-3.0, scores/README.md): for Sonic alone, so no port is published.
   scores:
-    image: ghcr.io/bricedupuy/songverse-sonic-scores:latest
+    image: ghcr.io/vulcio/songverse-sonic-scores:latest
     profiles: ["scores"]
     environment:
       SCORES_KEY: ${DEMUX_SCORES_KEY:-}

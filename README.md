@@ -73,8 +73,8 @@ Images are published to GitHub's registry from every push to `main`:
 
 | Image | For |
 | --- | --- |
-| `ghcr.io/bricedupuy/songverse-sonic:latest` | CPU (any x86-64 server) |
-| `ghcr.io/bricedupuy/songverse-sonic:cuda` | NVIDIA GPU, with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/) |
+| `ghcr.io/vulcio/songverse-sonic:latest` | CPU (any x86-64 server) |
+| `ghcr.io/vulcio/songverse-sonic:cuda` | NVIDIA GPU, with the [NVIDIA container toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/) |
 
 Each is also tagged with the API's version (`1.8.0`, `1.8.0-cuda`) and the commit (`sha-…`).
 
@@ -82,7 +82,7 @@ Each is also tagged with the API's version (`1.8.0`, `1.8.0-cuda`) and the commi
 docker run -d --name sonic -p 8000:8000 \
   -e DEMUX_API_KEY="$(openssl rand -hex 32)" \
   -v sonic-data:/var/lib/demucs-api \
-  ghcr.io/bricedupuy/songverse-sonic:latest
+  ghcr.io/vulcio/songverse-sonic:latest
 curl http://localhost:8000/api/v1/health
 ```
 
@@ -233,7 +233,7 @@ With Docker Compose, set `DEMUX_SCORES_URL=http://scores:8001` in `.env`, then:
 docker compose --profile cpu --profile scores up -d     # or --profile gpu --profile scores
 ```
 
-In the Proxmox LXC, run the image `ghcr.io/bricedupuy/songverse-sonic-scores` where Docker is, set
+In the Proxmox LXC, run the image `ghcr.io/vulcio/songverse-sonic-scores` where Docker is, set
 `DEMUX_SCORES_URL` to its address, and the same key in `DEMUX_SCORES_KEY` and the image's `SCORES_KEY`.
 
 It uses the CPU: about 10 seconds for a simple page that is a picture, and a second or two for music drawn by a
