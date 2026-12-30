@@ -20,7 +20,7 @@ jobs:
         with:
           python-version: "3.12"
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libsndfile1
-      - run: pip install pytest librosa soundfile fastapi httpx boto3 python-multipart mir_eval
+      - run: pip install pytest librosa soundfile fastapi httpx boto3 python-multipart mir_eval pymupdf==2.3 fonttools
       # CPU PyTorch, so the chord tests run with the real model (downloaded and checked on first use).
       - run: pip install --index-url https://download.pytorch.org/whl/cpu torch
       - run: python -m pytest tests

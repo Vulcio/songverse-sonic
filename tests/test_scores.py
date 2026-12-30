@@ -210,8 +210,8 @@ def test_the_converters_service(server, monkeypatch):
 
 
 def test_a_repeated_chorus_is_read_as_written_out(server, tmp_path, monkeypatch):
-    pytest.importorskip("numpy")
-    pytest.importorskip("PIL")
+    for package in ("pymupdf", "fontTools"):
+        pytest.importorskip(package)
     monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))
     image = importlib.import_module("image")
     song = tmp_path / "song.cho"
