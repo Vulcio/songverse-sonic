@@ -17,6 +17,8 @@ import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "lib"))
+# ONNX Runtime, which homr and RapidOCR use, sends Microsoft usage data unless this is set before it's loaded.
+os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 NAME = "jem2xml"
 # A new version is offered for the songs an older one converted: raise it when what comes out changes.
