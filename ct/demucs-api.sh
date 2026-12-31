@@ -12,7 +12,7 @@ var_version="${var_version:-13}"
 var_unprivileged="${var_unprivileged:-1}"
 
 # Change this after uploading the project to GitHub, e.g. myuser/songverse-sonic
-DEFAULT_REPO="bricedupuy/songverse-sonic"
+DEFAULT_REPO="Vulcio/songverse-sonic"
 REPO="${DEMUX_API_REPO:-$DEFAULT_REPO}"
 BRANCH="${DEMUX_API_BRANCH:-main}"
 BASE_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
@@ -27,13 +27,59 @@ check_repo() {
   [[ "$REPO" != CHANGE_ME/* ]] || die "Set DEFAULT_REPO in ct/demucs-api.sh to your GitHub repo (owner/name) before using the installer."
 }
 
+# Sets ADD_SCORES to true when the sheet music converter is to be installed or updated with Sonic: when it's here already, or
+# when the person says yes. DEMUX_ADD_SCORES=true or false answers in advance. One that runs elsewhere is left alone.
+choose_scores() {
+  ADD_SCORES="${DEMUX_ADD_SCORES:-}"
+  [[ -z "$ADD_SCORES" ]] || return 0
+  ADD_SCORES="false"
+  if [[ -f /etc/demucs-api/scores.env ]]; then ADD_SCORES="true"; return 0; fi
+  grep -qs '^DEMUX_SCORES_URL=.' /etc/demucs-api/demucs-api.env && return 0
+  if [[ ! -t 0 ]]; then
+    info "PDF conversion isn't installed: run update in the container's console to add it, or with DEMUX_ADD_SCORES=true"
+    return 0
+  fi
+  ask_scores
+}
+
+ask_scores() {
+  local answer
+  echo "PDF conversion turns sheet music PDFs into MusicXML, for Songverse."
+  echo "It takes about 1 GB of disk, and up to 2 GB of memory while it converts a scanned sheet."
+  read -r -p "Add PDF conversion? [y/N]: " answer
+  if [[ "$answer" =~ ^[YyOo] ]]; then ADD_SCORES="true"; else ADD_SCORES="false"; fi
+}
+
 update_inside_container() {
   [[ -f /etc/demucs-api/repository.env ]] && source /etc/demucs-api/repository.env
   REPO="${DEMUX_API_REPO:-$REPO}"
+  # The repository's addresses before it moved: they answer 404, or will one day.
+  case "${REPO,,}" in
+    bricedupuy/songverse-sonic|bricedupuy/demucs-proxmox)
+      REPO="$DEFAULT_REPO"
+      [[ -f /etc/demucs-api/repository.env ]] && sed -i "s|^DEMUX_API_REPO=.*|DEMUX_API_REPO=${REPO}|" /etc/demucs-api/repository.env
+      ;;
+  esac
   BRANCH="${DEMUX_API_BRANCH:-$BRANCH}"
   BASE_URL="https://raw.githubusercontent.com/${REPO}/${BRANCH}"
   check_repo
   [[ -d /opt/demucs-api ]] || die "No Demucs API installation found."
+
+  # The converter first, while Sonic still runs: Sonic then restarts once, with its settings. A failure here doesn't stop
+  # the update.
+  choose_scores
+  if [[ "$ADD_SCORES" == "true" ]]; then
+    info "Installing PDF conversion"
+    local installer
+    installer=$(mktemp)
+    if curl -fsSL "$BASE_URL/install/scores-install.sh" -o "$installer" \
+      && DEMUX_API_REPO="$REPO" DEMUX_API_BRANCH="$BRANCH" bash "$installer"; then
+      ok "PDF conversion is installed"
+    else
+      warn "PDF conversion couldn't be installed or updated (see above). Sonic is updated without it; run update to try again."
+    fi
+    rm -f "$installer"
+  fi
 
   info "Stopping Demucs API"
   systemctl stop demucs-api
@@ -196,6 +242,9 @@ choose_settings() {
   fi
 
   echo
+  ask_scores
+
+  echo
   echo "Configuration"
   echo "  CT ID:          $CTID"
   echo "  Hostname:       $HOSTNAME"
@@ -213,6 +262,7 @@ choose_settings() {
   echo "  Compute:        $COMPUTE"
   echo "  HQ model:       $HQ_MODEL"
   echo "  HQ window:      ${HQ_START}:00-${HQ_END}:00 ($TIMEZONE)"
+  echo "  PDF conversion: $ADD_SCORES"
   echo
   [[ "$COMPUTE" == "cpu" ]] || warn "GPU passthrough in an LXC depends on host drivers/device permissions. The installer will verify PyTorch access and fall back to CPU if the accelerator is not usable."
   read -r -p "Create the container? [Y/n]: " confirm
@@ -328,6 +378,7 @@ install_app() {
     DEMUX_INSTALL_TIMEZONE="$TIMEZONE" \
     DEMUX_INSTALL_HQ_START_HOUR="$HQ_START" \
     DEMUX_INSTALL_HQ_END_HOUR="$HQ_END" \
+    DEMUX_INSTALL_SCORES="$ADD_SCORES" \
     bash /root/demucs-api-install.sh
   pct exec "$CTID" -- rm -f /root/demucs-api-install.sh
 }

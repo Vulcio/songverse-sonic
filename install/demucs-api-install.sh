@@ -18,6 +18,7 @@ HQ_MODEL="${DEMUX_INSTALL_HQ_MODEL:-htdemucs_ft}"
 TIMEZONE="${DEMUX_INSTALL_TIMEZONE:-Europe/Paris}"
 HQ_START_HOUR="${DEMUX_INSTALL_HQ_START_HOUR:-2}"
 HQ_END_HOUR="${DEMUX_INSTALL_HQ_END_HOUR:-7}"
+ADD_SCORES="${DEMUX_INSTALL_SCORES:-false}"
 
 export DEBIAN_FRONTEND=noninteractive
 msg(){ printf '\n==> %s\n' "$*"; }
@@ -203,7 +204,9 @@ cat >/usr/bin/update <<'EOFUPD'
 #!/usr/bin/env bash
 set -Eeuo pipefail
 source /etc/demucs-api/repository.env
-exec bash -c "$(curl -fsSL https://raw.githubusercontent.com/${DEMUX_API_REPO}/${DEMUX_API_BRANCH}/ct/demucs-api.sh)"
+# Read first: a download that fails stops here, instead of running nothing and looking updated.
+script=$(curl -fsSL "https://raw.githubusercontent.com/${DEMUX_API_REPO}/${DEMUX_API_BRANCH}/ct/demucs-api.sh")
+exec bash -c "$script"
 EOFUPD
 chmod +x /usr/bin/update
 
@@ -220,6 +223,7 @@ printf 'Allowed devices: %s\n' "$DEMUX_ALLOWED_DEVICES"
 printf 'Default model: %s\n' "$DEMUX_DEFAULT_MODEL"
 printf 'HQ model/window: %s / %s:00-%s:00 %s\n' "$DEMUX_HQ_DEFAULT_MODEL" "$DEMUX_HQ_START_HOUR" "$DEMUX_HQ_END_HOUR" "$DEMUX_TIMEZONE"
 printf 'Endpoint: http://%s:%s\n' "$(hostname -I | awk '{print $1}')" "$DEMUX_PORT"
+[[ ! -f /etc/demucs-api/scores.env ]] || printf 'PDF conversion: %s\n' "$(systemctl is-active songverse-scores || true)"
 printf 'API key: '; cat /etc/demucs-api/api-key
 EOFINFO
 chmod +x /usr/bin/demucs-api-info
@@ -237,6 +241,16 @@ get_model(sys.argv[1])
 print(f"Cached {sys.argv[1]}")
 PY
   chown -R demucs-api:demucs-api "$CACHE_DIR"
+fi
+
+if [[ "$ADD_SCORES" == "true" ]]; then
+  msg "Installing PDF conversion"
+  installer=$(mktemp)
+  if ! { curl -fsSL "$BASE_URL/install/scores-install.sh" -o "$installer" \
+    && DEMUX_API_REPO="$REPO" DEMUX_API_BRANCH="$BRANCH" bash "$installer"; }; then
+    warn "PDF conversion couldn't be installed; run update in the container to try again."
+  fi
+  rm -f "$installer"
 fi
 
 systemctl start demucs-api

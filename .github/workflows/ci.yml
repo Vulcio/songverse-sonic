@@ -27,7 +27,15 @@ jobs:
       # The built-in synthetic benchmark (issue #9): a smoke test of the harness, not a measure of real music.
       - run: python benchmarks/run.py --synthetic --chords btc --chords-input mix
       # One bash -n per script: given several paths, bash parses only the first (issue #12).
-      - run: for f in ct/*.sh install/*.sh docker/*.sh; do bash -n "$f" || exit 1; done
+      - run: for f in ct/*.sh install/*.sh docker/*.sh tests/lxc/*.sh; do bash -n "$f" || exit 1; done
+
+  # `update` in a Debian 13 container with systemd, as in the LXC: it adds the converter, then updates it (issue #30).
+  lxc-update:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: tests/lxc/run.sh "${{ github.event.pull_request.head.sha || github.sha }}"
 
   # The sheet music converter's own image (scores/, AGPL-3.0). Its build reads a sheet, so it's known to convert.
   scores-image:

@@ -16,7 +16,7 @@ project with its own users, so its API stays general rather than shaped around S
 - `benchmarks/`: beats, bars and chords measured on annotated songs kept outside Git (issue #9).
 - `tests/`: the pytest suite. `synth.py` makes test audio, so no recordings live in the repository.
 - `ct/` and `install/`: the Proxmox host script and the in-LXC installer and updater, in the
-  Community Scripts style. `json/demucs-api.json` is their metadata.
+  Community Scripts style. `install/scores-install.sh` adds the converter to the same LXC when asked. `json/demucs-api.json` is their metadata.
 - `Dockerfile`, `docker/entrypoint.sh`, `docker-compose.yml`, `.env.example`: the Docker images (CPU,
   and CUDA with `--build-arg TORCH=cu130`), published to `ghcr.io/vulcio/songverse-sonic` by
   `.github/workflows/ci.yml` from `main` and tags.
@@ -34,6 +34,7 @@ pip install --index-url https://download.pytorch.org/whl/cpu torch   # the chord
 python -m pytest tests
 for f in ct/*.sh install/*.sh docker/*.sh; do bash -n "$f" || exit 1; done   # one script at a time
 docker build -t songverse-sonic-scores:test scores   # when scores/ changes
+tests/lxc/run.sh   # when ct/ or install/scores-install.sh changes: update in a Debian 13 container, from the pushed commit
 docker build -t songverse-sonic:test .   # when the Dockerfile, docker/ or requirements change
 ```
 

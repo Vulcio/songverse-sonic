@@ -52,6 +52,7 @@ Dockerfile                       The Docker image (CPU, or CUDA with TORCH=cu130
 docker/entrypoint.sh             The image's start-up: device, model download, uvicorn
 docker-compose.yml, .env.example Running the image with Docker Compose
 ct/demucs-api.sh                 Proxmox LXC creator + in-LXC updater
+install/scores-install.sh        The sheet music converter, installed in the same LXC when asked
 install/demucs-api-install.sh    First-install script
 app/main.py                      REST API, scheduler, worker and webhooks
 app/analysis.py                  Music analysis (tempo, key, sections)
@@ -109,7 +110,7 @@ To build it yourself: `docker build -t songverse-sonic .`, or `--build-arg TORCH
 Run on the Proxmox VE host as root:
 
 ```bash
-bash -c "$(curl -fsSL https://raw.githubusercontent.com/bricedupuy/songverse-sonic/main/ct/demucs-api.sh)"
+bash -c "$(curl -fsSL https://raw.githubusercontent.com/Vulcio/songverse-sonic/main/ct/demucs-api.sh)"
 ```
 
 Default installation:
@@ -233,8 +234,21 @@ With Docker Compose, set `DEMUX_SCORES_URL=http://scores:8001` in `.env`, then:
 docker compose --profile cpu --profile scores up -d     # or --profile gpu --profile scores
 ```
 
-In the Proxmox LXC, run the image `ghcr.io/vulcio/songverse-sonic-scores` where Docker is, set
-`DEMUX_SCORES_URL` to its address, and the same key in `DEMUX_SCORES_KEY` and the image's `SCORES_KEY`.
+In the Proxmox LXC, run `update` and answer yes to "Add PDF conversion?" (creating a new LXC asks it too). It installs the
+converter beside Sonic, without Docker: `/opt/songverse-scores`, run by the service `songverse-scores` under an account of its
+own, on 127.0.0.1 only. It creates the key and writes both settings, and later updates keep it current. It takes about 1 GB of
+disk, and up to 2 GB of memory while it converts a sheet that is a picture. `DEMUX_ADD_SCORES=true update` answers in advance.
+
+To remove it, empty `DEMUX_SCORES_URL` in `/etc/demucs-api/demucs-api.env`, then:
+
+```bash
+systemctl restart demucs-api
+systemctl disable --now songverse-scores
+rm -r /opt/songverse-scores /etc/demucs-api/scores.env
+```
+
+Anywhere else, run the image `ghcr.io/vulcio/songverse-sonic-scores` where Sonic can reach it, set `DEMUX_SCORES_URL` to its
+address, and the same key in `DEMUX_SCORES_KEY` and the image's `SCORES_KEY`.
 
 It uses the CPU: about 10 seconds for a simple page that is a picture, and a second or two for music drawn by a
 notation program.
@@ -331,7 +345,14 @@ Inside the LXC:
 update
 ```
 
-The updater pulls the latest application files and requirements from the configured GitHub repository and restarts the service.
+The updater pulls the latest application files and requirements from the configured GitHub repository and restarts the service. It asks whether to add [PDF conversion](#sheet-music) when it
+isn't there.
+
+If `update` says `404`, the LXC was installed from the repository's old address. Correct it once, then run `update` again:
+
+```bash
+sed -i 's#^DEMUX_API_REPO=.*#DEMUX_API_REPO=Vulcio/songverse-sonic#' /etc/demucs-api/repository.env
+```
 
 ## Useful commands
 
