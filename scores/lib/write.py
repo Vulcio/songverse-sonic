@@ -100,6 +100,11 @@ def piano(staves, bars):
 def words(st, bars, sizeL, warn):
     y0, y1 = st.bot + 3, st.textzone[1] + 4
     G = [g for g in st.glyphs if "Helv" not in g.font and "WP" not in g.font]
+    if any(MUSESCORE.match(g.font) for g in G):  # neither the staff's name before it, nor "cresc." among upright words
+        G = [g for g in G if g.x > st.x0 - 6]
+        row = [g for g in G if y0 < g.y < y1 and abs(g.size - sizeL) < 1.1]
+        if sum("Italic" in g.font for g in row) < len(row) / 2:
+            G = [g for g in G if "Italic" not in g.font]
     rows = text_rows(G, y0, y1, lambda g: abs(g.size - sizeL) < 1.1, 2.6)
     st.rows = 0
     tied = {id(e.tie[0]) for b in bars for e in b["ev"] if e.tie}
@@ -115,7 +120,7 @@ def words(st, bars, sizeL, warn):
     small = [e for e in notes if e.small]
     own = list(sing)
     lown = []
-    if st.low and not st.played:  # words printed between two staves belong to whichever sings
+    if st.low and not st.played and not st.apart:  # words printed between two staves belong to whichever sings
         lown = sorted((e for b in bars if b["st"] is st.low for e in b["ev"] if not e.rest), key=lambda e: e.x)
         sing = sorted(
             sing + [e for e in lown if id(e) not in tied and not any(abs(o.x - e.x) < 5 for o in line)],
@@ -783,6 +788,10 @@ KIND = [
     (r"^(m7b5|ø)$", "half-diminished"),
 ]
 DIV = 48
+CLEFS = {
+    "G": "<clef><sign>G</sign><line>2</line></clef>",
+    "F": "<clef><sign>F</sign><line>4</line></clef>",
+}
 TYPES = {F(4): "whole", F(2): "half", F(1): "quarter", F(1, 2): "eighth", F(1, 4): "16th", F(1, 8): "32nd"}
 
 
@@ -845,7 +854,7 @@ def part_xml(bars):
     o = []
     tstop = collections.defaultdict(set)
     sstop = set()
-    key = None
+    key = clef = None
     carry = {}
     nr = 0
     slurn = {}
@@ -872,17 +881,14 @@ def part_xml(bars):
         at = ""
         if i == 0:
             at += f"<divisions>{DIV}</divisions>"
-        if b["st"].key != key:
-            key = b["st"].key
+        if key_at(b["st"], b["x0"]) != key:
+            key = key_at(b["st"], b["x0"])
             at += f"<key><fifths>{key}</fifths></key>"
         if i == 0 or b["new"]:
             at += f"<time><beats>{b['T'][0]}</beats><beat-type>{b['T'][1]}</beat-type></time>"
-        if i == 0:
-            at += (
-                "<clef><sign>F</sign><line>4</line></clef>"
-                if b["st"].clef == "F"
-                else "<clef><sign>G</sign><line>2</line></clef>"
-            )
+        if clef_at(b["st"], b["x0"] + 1) != clef:
+            clef = clef_at(b["st"], b["x0"] + 1)
+            at += CLEFS[clef]
         if at:
             o.append(f"<attributes>{at}</attributes>")
         d = b.get("dirs", {})
@@ -905,11 +911,17 @@ def part_xml(bars):
             voices = [1]
         ch = sorted(b.get("chords", []), key=lambda c: c["on"])
         clock = F(0)
+        # an accidental holds to the bar's end, for every voice on the staff
+        alt = {}
+        marked = {}
+        for e in sorted((e for e in b["ev"] if e.on is not None), key=lambda e: (e.on, e.x)):
+            line = {h[0]: (clef_at(b["st"], e.x), h[0]) for h in e.heads}
+            alt.update({line[n]: ACCIDENTALS[a] for n, a in e.acc.items() if n in line})
+            marked.update({(id(e), n): alt[k] for n, k in line.items() if k in alt})
         for v in voices:
             if v != voices[0]:
                 o.append(f"<backup><duration>{int(clock * DIV)}</duration></backup>")
                 clock = F(0)
-            alt = {}
             L = sorted(
                 (e for e in b["ev"] if e.voice in ((0, v) if v == 1 else (v,)) and e.on is not None),
                 key=lambda e: (e.on, e.x),
@@ -928,13 +940,16 @@ def part_xml(bars):
                     n = "<note>" + ("<chord/>" if k else "")
                     a = None
                     if h:
-                        s, oc = pitch(h[0], b["st"].clef)
+                        if clef_at(b["st"], e.x) != clef:
+                            clef = clef_at(b["st"], e.x)
+                            o.append(f"<attributes>{CLEFS[clef]}</attributes>")
+                        s, oc = pitch(h[0], clef)
+                        oc += octave_at(b["st"], h[2])
                         a = e.acc.get(h[0])
-                        if a:
-                            alt[h[0]] = {"sharp": 1, "flat": -1, "natural": 0}[a]
-                        al = carry.pop(id(e), {}).get(h[0]) if id(e) in carry and not a and h[0] not in alt else None
+                        own = marked.get((id(e), h[0]))
+                        al = carry.get(id(e), {}).get(h[0]) if own is None else None
                         if al is None:
-                            al = alt.get(h[0], keyalter(s, key))
+                            al = keyalter(s, key) if own is None else own
                         n += (
                             f"<pitch><step>{s}</step>"
                             + (f"<alter>{al}</alter>" if al else "")
@@ -1213,6 +1228,7 @@ def convert(path, out=None):
     played = piano(staves, bars)
     for st in staves:
         st.played = played
+        st.apart = np > 3  # a choir's score: each voice has its words under its own staff
         w = lambda t, st=st: rep.append((st.page, round(st.top), t))
         words(st, bars, sizeL, w)
         chords(st, bars, sizeC, w, bool(own))

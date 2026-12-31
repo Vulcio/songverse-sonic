@@ -1,6 +1,6 @@
 """Digital sheet music (one or two voices a staff) -> bars of notes, words and chords."""
 
-import re, collections, itertools
+import re, collections, itertools, statistics
 from fractions import Fraction as F
 from page import *
 
@@ -9,7 +9,7 @@ class Ev:
     """something that takes time: heads on one stem, or a rest"""
 
     __slots__ = (
-        "x heads rest base dots stem y dur tri on voice tie slur words chords flags full small acc tup beam sx".split()
+        "x heads rest base dots stem y dur tri on voice tie slur words chords flags full small acc tup beam sx group".split()
     )
 
     def __init__(s, x, y, base, rest=False):
@@ -25,7 +25,7 @@ class Ev:
         s.chords = []
         s.full = False
         s.acc = {}
-        s.tup = s.beam = s.sx = None
+        s.tup = s.beam = s.sx = s.group = None
         s.flags = 0
         s.small = False
 
@@ -48,7 +48,7 @@ def clusters(vals, gap):
     return out
 
 
-def find_staves(P, W):
+def find_staves(P, W, least=4):
     rows = collections.defaultdict(list)
     for p in P:
         b = p.bbox
@@ -74,11 +74,11 @@ def find_staves(P, W):
     while i + 4 < len(ys):
         g = [ys[i + k + 1][0] - ys[i + k][0] for k in range(5) if i + k + 1 < len(ys)]
         same = lambda k: all(abs(ys[i + k][e] - ys[i][e]) < 6 for e in (1, 2))
-        if len(g) == 5 and 4 < g[0] < 12 and max(g) - min(g) < 0.4 and all(same(k) for k in range(1, 6)):
+        if len(g) == 5 and least < g[0] < 12 and max(g) - min(g) < 0.4 and all(same(k) for k in range(1, 6)):
             i += 6  # a guitar's six strings: the same music again, as numbers
             continue
         g = g[:4]
-        if 4 < g[0] < 9 and max(g) - min(g) < 0.8 and max(abs(ys[i + k][1] - ys[i][1]) for k in range(5)) < 6:
+        if least < g[0] < 9 and max(g) - min(g) < 0.8 and max(abs(ys[i + k][1] - ys[i][1]) for k in range(5)) < 6:
             s = Staff()
             s.lines = [l[0] for l in ys[i : i + 5]]
             s.top, s.bot = s.lines[0], s.lines[4]
@@ -92,7 +92,79 @@ def find_staves(P, W):
     return out
 
 
+ACCIDENTALS = {"sharp": 1, "flat": -1, "natural": 0, "double-sharp": 2, "flat-flat": -2}  # by their names in MusicXML
+RESTS = {"q-rest": F(1), "8-rest": F(1, 2), "16-rest": F(1, 4), "32-rest": F(1, 8)}
 KEYS = {"sharp": [8, 5, 9, 6, 3, 7, 4], "flat": [4, 7, 3, 6, 2, 5, 1]}  # steps above the bottom line, treble clef
+
+
+def octaves(G, P, top, bot):
+    """where "8va" and its line stand over the notes, or under them: (from, to, how many octaves)"""
+    out = []
+    marks = [(g.x, g.x1, g.y, 2 if g.sig == "15ma" else 1) for g in G if g.sig in ("8va", "15ma")]
+    words = sorted((g for g in G if not g.sig and g.ch.strip()), key=lambda g: g.x)
+    for g in words:
+        if g.ch == "8" and not top < g.y < bot:
+            after = [o for o in words if abs(o.y - g.y) < 6 and 0 < o.x - g.x < 2.2 * g.size]
+            if "".join(o.ch for o in after)[:2].lower() in ("va", "vb"):
+                marks.append((g.x, after[1].x1, g.y, 1))
+    for x0, x1, y, n in marks:
+        end = x1
+        for p in sorted((p for p in P if not p.curves and y - 14 < p.bbox[1] < y + 2), key=lambda p: p.bbox[0]):
+            b = p.bbox
+            if b[3] - b[1] < 0.8 and b[2] > end and -2 < b[0] - end < 9:
+                end = b[2]
+        if end - x1 > 6:
+            out.append((x0 - 3, end + 3.2, n if y < bot else -n))
+    return out
+
+
+def new_key(st, x, acc, heads):
+    """the key signature right after a bar line, and its signs; None when what's there is a note's"""
+    from_f = 2 * (clef_at(st, x + 1) == "F")
+    near = sorted(a for a in acc if x < a[0] < x + 90)
+    was = key_at(st, x)
+    old = KEYS["sharp" if was > 0 else "flat"][: abs(was)]
+    at = x + 6
+    gone = []
+    for a in near:
+        if a[2] == "natural" and a[0] < at + 13 and any(abs(a[1] - k + from_f) < 0.6 for k in old):
+            gone.append(a)
+            at = a[0]
+    for want in ("sharp", "flat"):
+        mine = []
+        x_ = at
+        for a in near:
+            if a[2] == want and len(mine) < 7 and a[0] < x_ + 14 and abs(a[1] - KEYS[want][len(mine)] + from_f) < 0.6:
+                mine.append(a)
+                x_ = a[0]
+        if mine and (len(mine) > 1 or gone) and not any(-1 < h - mine[-1][0] < 11 for h in heads):
+            return (len(mine) if want == "sharp" else -len(mine)), gone + mine
+    if len(gone) > 1 and len(gone) == abs(was) and not any(-1 < h - gone[-1][0] < 11 for h in heads):
+        return 0, gone
+    return None
+
+
+def clef_at(st, x):
+    return next((c for at, c in reversed(st.clefs) if at <= x), st.clef)
+
+
+def key_at(st, x):
+    return next((k for at, k in reversed(st.keys) if at <= x + 1), st.key)
+
+
+def octave_at(st, x):
+    return sum(n for a, b, n in st.octaves if a <= x <= b)
+
+
+def beam_groups(ev, beams):
+    """the notes under each beam: how a tuplet whose figure isn't printed is told"""
+    long = [b for b in beams if not any(o is not b and o[0] - 1 <= b[0] and b[1] <= o[1] + 1 and o[1] - o[0] > b[1] - b[0] + 2 and abs(o[2] - b[2]) < 14 for o in beams)]
+    for n, b in enumerate(long):
+        for e in ev:
+            if e.flags and e.sx is not None and b[0] - 1 <= e.sx <= b[1] + 1 and e.group is None:
+                y = b[2] + (b[3] - b[2]) * (e.sx - b[0]) / max(b[1] - b[0], 0.1)
+                if (y < e.y) == (e.stem > 0):
+                    e.group = n
 
 
 def read_staff(st, G, P, warn):
@@ -191,33 +263,44 @@ def read_staff(st, G, P, warn):
     )
     stems = [v for v in vert if not isbar(*v)]
     # clef, key, time
-    clefs = [g for g in S if g.sig in ("G", "F")]
+    clefs = sorted((g for g in S if g.sig in ("G", "F")), key=lambda g: g.x)
     st.clef = clefs[0].sig if clefs else "G"
     left = min([g.x1 for g in clefs if g.x < st.x0 + 30], default=st.x0 + 2)
     if not clefs:
         warn("no clef on a staff")
-    acc = sorted({(g.x, step(g.y), g.sig) for g in S if g.sig in ("sharp", "flat", "natural") and -9 < step(g.y) < 17})
+    acc = sorted({(g.x, step(g.y), g.sig) for g in S if g.sig in ACCIDENTALS and -9 < step(g.y) < 17})
     used = set()
+    st.clefs = [(g.x, g.sig) for g in clefs] or [(st.x0, st.clef)]
+    st.octaves = octaves(G, P, top, bot)
     st.key = 0
     firsthead = min([g.x for g in S if g.sig in ("black", "half", "whole")], default=999)
     for want in ("sharp", "flat"):
-        n = 0
+        signs = []
         x = left
         for a in acc:
             if (
                 a[2] == want
-                and n < 7
+                and len(signs) < 7
                 and a[0] < x + 13
                 and a[0] < left + 60
-                and abs(a[1] - KEYS[want][n] + 2 * (st.clef == "F")) < 0.6
-                and not (firsthead - a[0] < 9)
+                and abs(a[1] - KEYS[want][len(signs)] + 2 * (st.clef == "F")) < 0.6
             ):
-                used.add(a)
+                signs.append(a)
                 x = a[0]
-                n += 1
-        if n:
-            st.key = n if want == "sharp" else -n
+        # right before the first note it's that note's own; but for several, on a line that starts close to its key
+        apart = [a for a in signs if firsthead - a[0] >= 9]
+        signs = signs if not apart and len(signs) > 1 else apart
+        if signs:
+            used.update(signs)
+            st.key = len(signs) if want == "sharp" else -len(signs)
             break
+    st.keys = [(st.x0, st.key)]
+    heads = [g.x for g in S if g.sig in ("black", "half", "whole")]
+    for _, x, _ in st.bars:  # a new key after a bar line
+        found = new_key(st, x, [a for a in acc if a not in used], heads)
+        if found:
+            st.keys.append((x, found[0]))
+            used.update(found[1])
     digs = sorted({(g.x, g.y, int(g.sig[1])) for g in S if re.match(r"d\d$", g.sig) and top - 1 < g.y < bot + 3})
     st.times = []
     for c in clusters([d[0] for d in digs], 9):
@@ -373,7 +456,7 @@ def read_staff(st, G, P, warn):
         if not lv:
             lv = sum(
                 {
-                    round(g.y): 2 if "16" in g.sig else 1
+                    round(g.y): 3 if "32" in g.sig else 2 if "16" in g.sig else 1
                     for g in S
                     if g.sig and g.sig.startswith("flag") and abs(g.x - x) < 1.8 and a - 4 < g.y < b + 4
                 }.values()
@@ -384,15 +467,15 @@ def read_staff(st, G, P, warn):
     # rests
     for g in S:
         if (
-            g.sig in ("q-rest", "8-rest", "16-rest")
+            g.sig in RESTS
             and g.y < top - 9
             and st.times
             and st.times[0][0] - 60 < g.x < st.times[0][0] + 90
             and not any(abs(o.x - g.x) < 25 and top - 14 < o.y < bot + 14 for o in S if o.sig in ("black", "half"))
         ):
             continue  # 'swing' signs over the first bar
-        if g.sig in ("q-rest", "8-rest", "16-rest") and top - 14 < g.y < bot + 18:
-            ev.append(Ev(g.x, g.y - 5, {"q": F(1), "8": F(1, 2), "1": F(1, 4)}[g.sig[0]], True))
+        if g.sig in RESTS and top - 14 < g.y < bot + 18:
+            ev.append(Ev(g.x, g.y - 5, RESTS[g.sig], True))
         if g.sig in ("half-rest", "whole-rest"):
             ev.append(Ev(g.x, g.y, F(4) if g.sig[0] == "w" else F(2), True))
             ev[-1].full = g.sig[0] == "w"
@@ -446,7 +529,9 @@ def read_staff(st, G, P, warn):
     for a in acc:
         if a in used:
             continue
-        c = [(e, h) for e in ev for h in e.heads if 0 < h[2] - a[0] < 16 and abs(h[0] - a[1]) < 0.6]
+        c = [(e, h) for e in ev for h in e.heads if 0 < h[2] - a[0] < 28 and abs(h[0] - a[1]) < 0.6]
+        # beyond 16 points, only past the other signs of its chord
+        c = [k for k in c if k[1][2] - a[0] < 16 or any(a[0] < o[0] < k[1][2] and o not in used for o in acc if o is not a)]
         if c:
             e, h = min(c, key=lambda k: k[1][2] - a[0])
             e.acc[h[0]] = a[2]
@@ -539,6 +624,7 @@ def read_staff(st, G, P, warn):
         and not (g.y < top - 3 and False)
         and tri_alone(g, G)
     ]
+    beam_groups(ev, beams)
     st.ev, st.curves, st.beams = ev, dedupe(curves), beams
     st.coda = [(g.x, g.y) for g in S if g.sig == "coda"]
     st.segno = [g.x for g in S if g.sig == "segno"]
@@ -575,6 +661,38 @@ def tot4(g):
 
 def solve(ev, T, tris, fix):
     """gives each event its start; returns (length, ok)"""
+    keep = [(e, e.base, e.dots, e.full) for e in ev]
+    said = []
+    got, ok = solve_printed(ev, T, tris, said)
+    if not ok:
+        # tuplets go on without their figure: groups of three or six under one beam, in the time of two or four
+        groups = collections.defaultdict(list)
+        for e in ev:
+            if e.group is not None and not e.dots:
+                groups[e.group].append(e)
+        over = sum((e.length() for e in ev), F(0)) - T
+        if len(ev) >= 6 and over == sum((e.length() for e in ev), F(0)) / 3:  # a bar of nothing else, its first note apart
+            groups = {0: [e for e in ev if e.heads and not e.dots]}
+        three = [g for g in groups.values() if g and len(g) % 3 == 0 and len({e.base for e in g}) == 1]
+        for pick in ([g for g in three if g[0].base == base and g[0].stem in stems] for stems in ((1, -1), (1,), (-1,)) for base in (F(1, 2), F(1, 4), F(1, 8))):
+            if not pick:
+                continue
+            found = [(e.on, e.voice, e.base, e.dots, e.full, e.tri) for e in ev]
+            for e, *v in keep:
+                e.base, e.dots, e.full = v
+                e.tri = any(e in g for g in pick) and (3, 2)
+            f = []
+            g2, o2 = solve_(ev, T, [], f)
+            if o2 and not f:
+                return g2, o2
+            for e, v in zip(ev, found):  # as it was
+                e.on, e.voice, e.base, e.dots, e.full, e.tri = v
+    fix += said
+    return got, ok
+
+
+def solve_printed(ev, T, tris, fix):
+    """the same, with the tuplets whose figure is printed"""
     if not ev:
         return F(0), True
     if tris:  # a figure over the notes may belong to a chord's name: only a tuplet when the bar needs one
@@ -815,16 +933,17 @@ def solve_(ev, T, tris, fix, alt=False):
 # ---- a whole song
 def scale(items, W):
     """the distances looked for are those of a staff 5.67 points from line to line: a smaller one is enlarged to it"""
-    ss = find_staves([i for i in items if isinstance(i, Path)], W)
-    own = any(isinstance(i, Glyph) and (i.font == "Outlines" or SIBELIUS.match(i.font)) for i in items)
-    return round(5.67 / (2 * ss[0].sp), 3) if own and ss and 2 * ss[0].sp < 5.25 else 1
-
+    if not any(isinstance(i, Glyph) and own_signs(i) for i in items):
+        return 1
+    ss = find_staves([i for i in items if isinstance(i, Path)], W, 2.2)
+    space = statistics.median(2 * s.sp for s in ss) if ss else 5.67
+    return round(5.67 / space, 3) if space < 5.25 else 1
 
 def in_boxes(G, P):
     """letters in a frame (A, B', "Capo 2") name a part of the song: taken out of the words and chords. Sibelius's only: JEM
     frames other things"""
     out = []
-    if not any(SIBELIUS.match(g.font) for g in G):
+    if not any(SIBELIUS.match(g.font) or MUSESCORE.match(g.font) for g in G):
         return G, out
     for p in P:
         x0, y0, x1, y1 = p.bbox
@@ -865,7 +984,7 @@ def read_song(path):
                     if a < s.top + 0.6
                     and b > s.bot - 0.6
                     and any(abs(a - o.top) < 1 for o in ss)
-                    and any(abs(b - o.bot) < 1 for o in ss)
+                    and any(abs(b - o.bot) < 1 or abs(b - o.top) < 1 and o is not s for o in ss)
                 }
             )
         for i, s in enumerate(ss):

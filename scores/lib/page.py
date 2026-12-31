@@ -115,8 +115,23 @@ SMUFL = {
     0xE4E5: "q-rest",
     0xE4E6: "8-rest",
     0xE4E7: "16-rest",
+    0xE510: "8va",
+    0xE511: "8va",
+    0xE512: "8va",
+    0xE514: "15ma",
+    0xE515: "15ma",
+    0xE51C: "8va",
+    0xE4E8: "32-rest",
+    0xE244: "flag32-up",
+    0xE245: "flag32-down",
+    0xE263: "double-sharp",
+    0xE264: "flat-flat",
+    0xE267: "flat",  # a natural first, to end a double flat
+    0xE268: "sharp",
     0xE4E4: "half-rest",
     0xE4E3: "whole-rest",
+    0xE4F4: "whole-rest",  # off the staff, on a line of its own
+    0xE4F5: "half-rest",
     0xE262: "sharp",
     0xE260: "flat",
     0xE261: "natural",
@@ -170,6 +185,42 @@ def sibelius(font, ch):
     except UnicodeEncodeError:
         return None, ""  # drawn a second time, by its place in the font
     return SPECIAL.get(code) if m_[2] else HARMONICS.get(code) or OLD.get(code), ""
+
+
+# MuseScore's music fonts have the standard codes, but for its version 2, which numbered its own signs
+MUSESCORE = re.compile(r"(MScore|Leland|Emmentaler|Bravura|Gonville|Petaluma|FinaleMaestro|FinaleBroadway|MuseJazz)(-?\d+)?$")
+MUSESCORE2 = {
+    0xE100: "whole-rest",
+    0xE101: "half-rest",
+    0xE107: "q-rest",
+    0xE109: "8-rest",
+    0xE10A: "16-rest",
+    0xE10E: "sharp",
+    0xE113: "natural",
+    0xE114: "flat",
+    0xE12B: "whole",
+    0xE12C: "half",
+    0xE12D: "black",
+    0xE127: "dot",
+    0xE190: "flag-up",
+    0xE191: "flag16-up",
+    0xE194: "flag-down",
+    0xE197: "flag16-down",
+    0xE19C: "F",
+    0xE19E: "G",
+}
+
+
+def musescore(font, ch):
+    c = ord(ch[0]) if ch else 0
+    if 0x30 <= c <= 0x39:
+        return "d" + ch[0]
+    return "dot" if c == 0xE043 else MUSESCORE2.get(c) or SMUFL.get(c)
+
+
+def own_signs(g):
+    """drawn by a program other than Finale: its staves can be of any size, and its frames name the song's parts"""
+    return bool(g.font == "Outlines" or SIBELIUS.match(g.font) or MUSESCORE.match(g.font))
 
 
 def chord_font(g):
@@ -242,6 +293,21 @@ def points(e, M):
             x0, y0, x1, y1 = (float(a[k]) for k in ("x0", "y0", "x1", "y1"))
             pts += [apply(M, *p) for p in ((x0, y0), (x1, y0), (x1, y1), (x0, y1))]
     return pts, curves
+
+
+def straight(e, M):
+    """the lines of a path made of nothing but separate ones; none for a single line, or another drawing"""
+    q = list(e)
+    if len(q) < 4 or len(q) % 2 or any(a.tag != "moveto" or b.tag != "lineto" for a, b in zip(q[::2], q[1::2])):
+        return []
+    return [[apply(M, float(k.attrib["x"]), float(k.attrib["y"])) for k in pair] for pair in zip(q[::2], q[1::2])]
+
+
+def shown(b, c):
+    """at least half of a box is inside the clip"""
+    ix = min(b[2], c[2]) - max(b[0], c[0])
+    iy = min(b[3], c[3]) - max(b[1], c[1])
+    return not (ix < -0.3 or iy < -0.3 or ix < 0.5 * (b[2] - b[0]) - 0.3 or iy < 0.5 * (b[3] - b[1]) - 0.3)
 
 
 def box(pts):
@@ -333,6 +399,10 @@ def read_page(doc, pno, fonts):
             if len(clips) > 1:
                 clips.pop()
         elif t in ("fill_path", "stroke_path"):
+            if t == "stroke_path" and (lines := straight(e, mat(e.attrib["transform"]))):
+                # a staff's five lines in one path
+                items += [Path("stroke", pts, 0, box(pts), False) for pts in lines if shown(box(pts), clips[-1])]
+                continue
             pts, curves = points(e, mat(e.attrib["transform"]))
             if (
                 not curves
@@ -356,10 +426,7 @@ def read_page(doc, pno, fonts):
                 if t == "fill_path" and b[2] - b[0] > 15 and b[3] - b[1] > 8:
                     items = [i for i in items if not (b[0] <= mid(i)[0] <= b[2] and b[1] <= mid(i)[1] <= b[3])]
                 continue
-            c = clips[-1]
-            ix = min(b[2], c[2]) - max(b[0], c[0])
-            iy = min(b[3], c[3]) - max(b[1], c[1])
-            if ix < -0.3 or iy < -0.3 or ix < 0.5 * (b[2] - b[0]) - 0.3 or iy < 0.5 * (b[3] - b[1]) - 0.3:
+            if not shown(b, clips[-1]):
                 continue
             if t == "fill_path" and curves > 5 and b[3] - b[1] < 50:
                 M = mat(e.attrib["transform"])
@@ -400,6 +467,10 @@ def read_page(doc, pno, fonts):
                         sym = finale(font, ch, gid)
                     if own := sibelius(font, ch):
                         sym, ch = own
+                    if MUSESCORE.match(font) and not font.startswith("Finale"):
+                        sym = musescore(font, ch)
+                    elif re.fullmatch(r"\w+[ _]?Text", font) and (SMUFL.get(ord(ch[0]) if ch else 0) or "")[-2:] in ("va", "ma"):
+                        sym = SMUFL[ord(ch[0])]
                     if "BroadwayCopyist" in font:
                         sym = {"#": "sharp", "b": "flat"}.get(ch, sym)
                     items.append(Glyph(x, y, size, font, gid, ch, sym, x + adv))

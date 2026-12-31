@@ -420,6 +420,62 @@ def test_a_sheet_made_with_sibelius(drawn):
     assert [text for _, _, text in report] == ["chords printed after the end to show how they are played, left out"]
 
 
+def test_a_sheet_made_with_musescore(drawn):
+    """Triplets without their figure, an "8va" and a clef that changes within the line."""
+    import xml.etree.ElementTree as ET
+
+    page, convert = drawn
+    sign = lambda x, y, code: page.items.append(
+        page.page.Glyph(x, y, 19.6, "Leland", None, chr(code), page.page.musescore("Leland", chr(code)), x + 5.8))
+    y = lambda step: page.top + 19.6 - step * 2.45
+
+    def note(x, step, stem=17):
+        sign(x, y(step), 0xE0A4)
+        page.line(x + 5.8, y(step) - stem, x + 5.8, y(step) - 1)
+
+    page.staff(150)
+    sign(85, y(2), 0xE050)
+    sign(105, y(6), 0xE084)
+    sign(105, y(2), 0xE084)
+    for i in range(12):
+        note(125 + i * 12, i % 3)
+        if i % 3 == 0:  # one beam over the three
+            page.line(130.8 + i * 12, y(0) - 17, 154.8 + i * 12, y(0) - 14.6, "fill")
+    page.bar_line(275)
+    sign(290, 140, 0xE510)
+    page.line(300, 136, 375, 136)
+    for x in (290, 310, 330, 350):
+        note(x, 3)
+    page.bar_line(385)
+    sign(390, y(6), 0xE062)
+    for x in (410, 440, 470, 500):
+        note(x, 3)
+    page.bar_line(530, thick=True)
+
+    xml, report, _ = convert(page)
+    bars = ET.fromstring(xml.encode()).findall(".//measure")
+    pitches = [[n.findtext("pitch/step") + n.findtext("pitch/octave") for n in b.findall("note")] for b in bars]
+    assert pitches == [["E4", "F4", "G4"] * 4, ["A5"] * 4, ["C3"] * 4]
+    assert {n.findtext("time-modification/actual-notes") for n in bars[0].findall("note")} == {"3"}
+    assert bars[2].findtext("attributes/clef/sign") == "F"
+    assert report == []
+
+
+def test_a_staff_drawn_as_one_path(monkeypatch):
+    pymupdf = pytest.importorskip("pymupdf")
+    monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))
+    import page as pages
+
+    doc = pymupdf.open()
+    shape = doc.new_page().new_shape()
+    for i in range(5):
+        shape.draw_line((70, 150 + 5 * i), (540, 150 + 5 * i))
+    shape.finish(width=0.4, closePath=False)
+    shape.commit()
+    items, _, _ = pages.read_page(doc, 0, pages.Fonts(doc))
+    assert [round(i.bbox[1]) for i in items] == [150, 155, 160, 165, 170]
+
+
 def test_a_sheet_whose_signs_are_shapes(monkeypatch, tmp_path):
     """An old Finale's PDF: no music font, each sign a filled outline, and two voices at one place."""
     import math
