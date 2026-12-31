@@ -476,6 +476,40 @@ def test_a_staff_drawn_as_one_path(monkeypatch):
     assert [round(i.bbox[1]) for i in items] == [150, 155, 160, 165, 170]
 
 
+def test_bars_heard_an_octave_off(reader):
+    """The heads on the page say where the notes are, unless an "8va" runs over them."""
+    import types
+    import xml.etree.ElementTree as ET
+
+    from PIL import Image, ImageDraw
+
+    unit, mid = 14, 200
+    places = [(60 + 40 * i, 3 + i) for i in range(4)]  # x, and steps above the bottom line
+    heads = [(x, mid - (step - 4) * unit / 2, step + 1) for x, step in places]
+
+    def heard(gray, up):
+        notes = []
+        for x, step in places:
+            letter, octave = "CDEFGAB"[(30 + step) % 7], (30 + step) // 7
+            el = ET.fromstring(f"<note><pitch><step>{letter}</step><octave>{octave + up}</octave></pitch></note>")
+            notes.append(types.SimpleNamespace(staff=1, x=x, rest=False, grace=False, el=el))
+        bar = ET.Element("measure")
+        reader.HIGH.clear()
+        reader.right_octave([(0, bar, notes)], heads, unit, 30, mid, 1, gray)
+        return [int(n.el.findtext("pitch/octave")) for n in notes], id(bar) in reader.HIGH
+
+    plain = Image.new("L", (400, 400), 255)
+    right = heard(plain, 0)[0]
+    assert heard(plain, 1) == heard(plain, -1) == (right, False)
+    dashed = plain.copy()
+    for x in range(40, 220, 20):
+        ImageDraw.Draw(dashed).line((x, 110, x + 12, 110), fill=0, width=2)
+    assert heard(dashed, 1) == ([o + 1 for o in right], True)
+    slur = plain.copy()
+    ImageDraw.Draw(slur).line((40, 110, 220, 110), fill=0, width=2)
+    assert heard(slur, 1) == (right, False)
+
+
 def test_a_sheet_whose_signs_are_shapes(monkeypatch, tmp_path):
     """An old Finale's PDF: no music font, each sign a filled outline, and two voices at one place."""
     import math

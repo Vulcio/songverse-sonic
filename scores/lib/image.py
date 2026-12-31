@@ -578,6 +578,11 @@ def convert_pages(pages, cp, info, out=None):
             HEADS.update(
                 (id(me), [h for h in hs if abs(h[1] - (b[1] - (h[2] - 5) * unit / 2)) < unit * 1.5]) for _, me, _ in row
             )
+            if (parts[0].findtext(".//clef/sign") or "G") == "G":
+                right_octave(row, hs, unit, 30, b[1], 1, gray)
+            if nxt and any(n.staff == 2 for n in notes):  # a piano's left hand
+                near = [h for h in heads if abs(h[1] - nxt[1]) < nxt[3] / 2 + unit * 4.5]
+                right_octave(row, near, unit, 18, nxt[1], 2, gray)
             smooth(notes)
             alone = snap(notes, hs, unit, mid=b[1])
             if (parts[0].findtext(".//clef/sign") or "G") == "G":
@@ -797,6 +802,7 @@ def read_measure(me):
 read_measure.div = 1
 
 MISSED = {}
+HIGH = {}  # bars left an octave above where they're printed
 
 
 def level(parts):
@@ -938,6 +944,60 @@ def level(parts):
 KEEP = []
 
 DEBUG = False
+
+
+def ruled(gray, x0, x1, y0, y1, unit):
+    """a dashed line runs over this place: that of an "8va", whose notes sound higher than printed"""
+    if x1 - x0 < unit * 2 or y1 - y0 < unit:
+        return False
+    part = gray.crop((int(x0), int(max(y0, 0)), int(x1), int(y1))).point(lambda v: 255 if v < 150 else 0)
+    w, h = part.size
+    px = part.tobytes()
+    rows = [px[y * w : y * w + w] for y in range(h)]
+    dark = [r.count(255) / w for r in rows]
+    k = max(2, round(unit * 0.45))
+    for y in range(h - k):
+        if dark[y] > 0.35 and max(dark[max(y - k, 0)], dark[y + k]) < 0.2:
+            dashes = [len(d) for d in rows[y].split(b"\0") if d]
+            gaps = [len(d) for d in rows[y].split(b"\xff") if d]
+            # as many as fit, all short: neither a slur nor an ending's bracket
+            if len(dashes) >= max(2, w / unit / 4) and max(dashes) < unit * 3 and max(gaps, default=0) < unit * 2.5:
+                return True
+    return False
+
+
+def right_octave(row, heads, unit, base, mid, staff, gray):
+    """bars homr heard an octave too high or too low, its own note heads being where they're printed: put back.
+    One left higher than printed, for the line of an "8va" over it, is a place to check (HIGH)."""
+    told = False
+    L0 = "CDEFGAB"
+    heads = [h for h in heads if abs(h[1] - (mid - (h[2] - 1 - 4) * unit / 2)) < unit * 1.5]
+    for _, me, ns in row:
+        mine = [n for n in ns if n.staff == staff and n.x is not None and not n.rest and not n.grace]
+        if len(mine) < 3:
+            continue
+
+        def off(by):
+            """how far the notes are from the nearest head, in steps"""
+            far = []
+            for n in mine:
+                at = L0.index(n.el.findtext("pitch/step")) + 7 * (int(n.el.findtext("pitch/octave")) + by) - base
+                far.append(min((abs(h[2] - 1 - at) for h in heads if abs(h[0] - n.x) < unit * 3), default=4))
+            return statistics.mean(min(d, 4) for d in far)
+
+        if off(0) > 2:
+            by = min((1, -1), key=off)
+            xs = [n.x for n in mine]
+            if off(by) > 0.7:
+                continue
+            if by < 0 and ruled(gray, min(xs), max(xs) + unit, mid - unit * 11, mid - unit * 2.6, unit):
+                if not told:
+                    HIGH[id(me)] = 1
+                told = True
+                continue
+            for n in mine:
+                o = n.el.find("pitch/octave")
+                o.text = str(int(o.text) + by)
 
 
 def snap(ns, heads, unit, base=30, mid=None):
@@ -3412,6 +3472,14 @@ def bars(trees, flag):
                     odd_n.append(
                         (pn, 0, f"bar {no + k + 1}{' of staff %d' % (pi + 1) if pi else ''}: no notes read, left empty")
                     )
+                if id(m) in HIGH and pi == 0:
+                    odd_n.append(
+                        (
+                            pn,
+                            0,
+                            f"bar {no + k + 1}: notes an octave above where they're printed, from here on this line: right only under an 8va",
+                        )
+                    )
                 ns = NS.get(id(m)) or []
                 div = DIVS.get(id(m), 1)
                 if not ns or T_ is None:
@@ -4885,6 +4953,7 @@ def reset():
         EDGE,
         HEADS,
         MISSED,
+        HIGH,
         KEEP,
         read_words.where,
         read_words.rows,
