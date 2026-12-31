@@ -247,3 +247,64 @@ def test_every_model_runs_on_the_containers_processors(monkeypatch):
     assert (session.options, session.providers) == (own, ["CPU"])
     assert (own.intra_op_num_threads, own.kept) == (3, True)
     assert 1 <= omr.cpus() <= (os.cpu_count() or 1)
+
+
+@pytest.fixture()
+def reader(monkeypatch):
+    """The reader of sheets that are pictures."""
+    pytest.importorskip("PIL")
+    monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))
+    return pytest.importorskip("image")
+
+
+def boxes(*lines):
+    """Text as it's read on a page: a line each, its boxes one after the other."""
+    return [
+        {"x0": 100 * i, "x1": 100 * i + 60, "y0": 50 * y, "y1": 50 * y + 30, "t": t, "s": 1.0, "w": []}
+        for y, line in enumerate(lines)
+        for i, t in enumerate(line)
+    ]
+
+
+def test_chords_printed_in_english(reader):
+    page = boxes(["D", "G", "Em", "BmEm", "F#m7/C#"], ["A", "toi la gloire"], ["A", "Bb"])
+    read = [b["t"] for b in reader.english([page])[0]]
+    # "A" alone is a chord on a line of chords, and a word in a verse.
+    assert read == ["Ré", "Sol", "Mim", "Sim", "Mim", "Fa#m7/Do#", "A", "toi la gloire", "La", "Sib"]
+    french = [boxes(["Ré", "Sol", "Mim", "La"], ["D", "D", "D"], ["la gloire"])]
+    assert reader.english(french) == french
+
+
+def test_a_letter_in_brackets_isnt_sung(reader):
+    assert reader.syllables("comm(e)") == ["comm(e)"]
+    assert len(reader.syllables("(Alléluia")) > 2
+
+
+def test_each_bar_has_its_own_length(reader):
+    import xml.etree.ElementTree as ET
+
+    bar = lambda time="": ET.fromstring(f"<measure>{time}</measure>")
+    time = "<attributes><time><beats>{}</beats><beat-type>4</beat-type></time></attributes>".format
+    bars = [bar(time(4)), bar(), bar(time(3)), bar(time(4))]
+    lengths = reader.own_time([[(0, bars[0], []), (1, bars[1], [])], [(2, bars[2], []), (3, bars[3], [])]])
+    assert [lengths[id(b)] for b in bars] == [4, 4, 3, 4]
+
+
+def test_a_word_goes_on_at_the_next_line(reader, tmp_path):
+    chart = tmp_path / "song.cho"
+    chart.write_text("Al-lé-lu-ia gloire\n", encoding="utf8")
+    song = reader.Song(str(chart))  # A0 l1 -2 l3 é4 -5 l6 u7 -8 i9 a10
+    syllable = lambda t: {"t": t, "go": False, "cont": False}
+
+    def lines(last, first, end, start):
+        reader.read_words.rows[:] = [
+            (None, [], 1, None, [(1, [last], (0, end))]),
+            (None, [], 1, None, [(1, [first], (start, start + 1))]),
+        ]
+        reader.go_on(song)
+        reader.read_words.rows.clear()
+        return last["go"], first["cont"]
+
+    assert lines(syllable("lu"), syllable("ia"), 7, 9) == (True, True)
+    assert lines(syllable("ia"), syllable("gloire"), 10, 11) == (False, False)  # another word
+    assert lines(syllable("lé"), syllable("ia"), 4, 9) == (False, False)  # some of it wasn't read

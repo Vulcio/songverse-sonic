@@ -319,6 +319,56 @@ def aschord(t):
     )
 
 
+# Chords printed in English: D, F#m7, G/B. Several in one box may have lost the space between them.
+ENGLISH = re.compile(
+    r"([A-G])([#b♯♭]?)((?:maj|Maj|min|m|M|sus|dim|aug|add|°|\(?[#b]?\d+\)?)*)(?:/([A-G])([#b♯♭]?))?(?=[A-G\s]|$)"
+)
+
+
+def in_english(t):
+    """a text made only of chords printed in English, in the French spelling the rest reads; None for any other text"""
+    t = re.sub(r"\s+", " ", t.translate(SUP).strip())
+    found = list(ENGLISH.finditer(t))
+    if not found or re.sub(r"[ |.,]", "", ENGLISH.sub("", t)):
+        return None
+    return [
+        (FR[m[1]] + m[2] + m[3] + ("/" + FR[m[4]] + m[5] if m[4] else ""), m.start() / len(t), m.end() / len(t))
+        for m in found
+    ]
+
+
+def english(pages):
+    """The pages' texts, with the chords in French when this song prints them in English. A line of text is chords when most
+    of its boxes are: a word such as "A" is left in its verse."""
+    lines = []
+    french = 0
+    for page in pages:
+        rows = []
+        for b in sorted(page, key=lambda b: b["y0"] + b["y1"]):
+            if not re.search(r"[^\W\d_]", b["t"]):
+                continue
+            y = (b["y0"] + b["y1"]) / 2
+            if rows and abs(y - rows[-1][0]) < 0.5 * max(12, b["y1"] - b["y0"]):
+                rows[-1][1].append(b)
+            else:
+                rows.append((y, [b]))
+            french += aschord(b["t"]) is not None
+        lines += [row for _, row in rows]
+    chords = []
+    for row in lines:
+        read = [(b, c) for b in row if (c := in_english(b["t"]))]
+        if 2 * len(read) > len(row):
+            chords += read
+    if sum(len(c) for _, c in chords) < 3 or len(chords) <= 2 * french:
+        return pages
+    new = {}
+    for b, c in chords:
+        w = b["x1"] - b["x0"]
+        at = [(t, b["x0"] + w * x0, b["x0"] + w * x1) for t, x0, x1 in c]
+        new[id(b)] = [dict(b, t=t, x0=x0, x1=x1, w=[(t, x0, x1)], english=True) for t, x0, x1 in at]
+    return [[n for b in page for n in new.get(id(b), [b])] for page in pages]
+
+
 def letters(box):
     """(letter, x) for a line read, letters spread inside their word"""
     out = []
@@ -341,12 +391,13 @@ VOW = "aeiouyàâäéèêëîïôöùûüœæ"
 
 
 def syllables(w):
-    """a French word cut for singing (used only when the picture's dash was not read)"""
+    """a French word cut for singing (used only when the picture's dash was not read). A letter in brackets isn't sung:
+    comm(e)"""
     s = w
     parts = []
     i = 0
     low = fold(w)
-    cl = [(m.start(), m.end()) for m in re.finditer(r"(?<!q)[aeiouy]+(?!['’])|(?<=q)u[aeioy]+", low)]
+    cl = [(m.start(), m.end()) for m in re.finditer(r"(?<!q)(?<![a-z]\()[aeiouy]+(?!['’])|(?<=q)u[aeioy]+", low)]
     if len(cl) < 2 or len(low) != len(w):
         return [w]
     cuts = []
@@ -412,6 +463,7 @@ def piano(b, pic):
 def convert_pages(pages, cp, info, out=None):
     """pages: [(homr xml, picture size, staff boxes, text boxes)]"""
     song = Song(cp) if cp else None
+    pages = [(*p[:3], text, *p[4:]) for p, text in zip(pages, english([p[3] for p in pages]))]
     rep = []
     trees = []
     flags = rep.append
@@ -553,6 +605,7 @@ def convert_pages(pages, cp, info, out=None):
                         else None,
                         f_[-1] if f_ else 0,
                         b[0] - b[2] / 2,
+                        own_time(top[: si + 1]),
                     )
                 except Exception:
                     if DEBUG:
@@ -999,7 +1052,20 @@ def snap(ns, heads, unit, base=30, mid=None):
     return lone
 
 
-def missing(row, lone, unit, base, T, fifths, left):
+def own_time(rows):
+    """each bar's length, by its own time signature: {bar: beats}"""
+    T = None
+    out = {}
+    for row in rows:
+        for _, me, _ in row:
+            for q in me.iter("time"):
+                if q.findtext("beats"):
+                    T = F(int(q.findtext("beats")) * 4, int(q.findtext("beat-type")))
+            out[id(me)] = T
+    return out
+
+
+def missing(row, lone, unit, base, T, fifths, left, times):
     """a note homr left out or took for a rest: its head is on the page, and its bar is that much too short"""
     L0 = "CDEFGAB"
     done = []
@@ -1034,6 +1100,9 @@ def missing(row, lone, unit, base, T, fifths, left):
         ns = next(q for _, m, q in row if m is me)
         L = [l for l in lone if any(g and g[0].me is me for g in l[1:])]
         if not L or any(n.grace or n.staff != 1 for n in ns) or len({n.voice for n in ns}) != 1 or T is None:
+            continue
+        # A bar of another length: the C printed for 4/4 after a 3/4 bar isn't its fourth beat.
+        if times.get(id(me)) not in (None, T):
             continue
         div = DIVS.get(id(me), 1)
         for C, a, b in L:
@@ -1225,6 +1294,7 @@ def read_words(row, notes, ocr, zone, gap, S, song, warn, used, lows, nxt, low_a
     for n in low_all:
         n.inslur = getattr(n, "inslur", 0)
     B = [b for b in ocr if zone[0] < (b["y0"] + b["y1"]) / 2 < zone[1] and re.search(r"[^\W\d_]", b["t"])]
+    B = [b for b in B if not b.get("english")]
     piano_ = any(
         re.fullmatch(r"\W*(piano|intro(duction)?|instrumental)\W*", b["t"], re.I)
         for b in ocr
@@ -1472,7 +1542,7 @@ def read_words(row, notes, ocr, zone, gap, S, song, warn, used, lows, nxt, low_a
             cur = None
             for k, (p, a, b, li) in enumerate(seq):
                 newword = p in song.starts
-                cut = k and (any(d in dash for d in range(seq[k - 1][3] + 1, li)) or (a - seq[k - 1][2]) * S > 10)
+                cut = k and (any(d in dash for d in range(seq[k - 1][3] + 1, li)) or (a - seq[k - 1][2]) * S > 10 and L[li - 1][0] != "(")
                 if cur is None or newword or cut:
                     if cur is not None and not newword and song.chars[p] != "-":
                         cur["go"] = True
@@ -1480,10 +1550,13 @@ def read_words(row, notes, ocr, zone, gap, S, song, warn, used, lows, nxt, low_a
                     syl.append(cur)
                 ch = song.chars[p]
                 pic = L[li][0]
-                if ch.isalpha() and fold(ch) == fold(pic):
+                printed_ = ch.isalpha() and fold(ch) == fold(pic)
+                if printed_:
                     ch = ch.upper() if pic.isupper() else ch.lower()
                 if not ch.isalnum() and ch not in "'’-":
                     ch = ""
+                if printed_ and li and L[li - 1][0] == "(":  # brackets as printed: comm(e)
+                    ch = "(" + ch
                 cur["t"] += ch
                 if (k == len(seq) - 1 or seq[k + 1][3] > li) and (k == len(seq) - 1 or seq[k + 1][0] in song.starts):
                     for z in range(li + 1, min(li + 4, len(L))):
@@ -1790,6 +1863,26 @@ read_words.piano = []
 read_words.bare = []
 read_words.low = []
 read_words.over = {}
+
+
+def go_on(song):
+    """a word cut by the end of a line, its dash not read: the next line starts with the rest of it"""
+    R = read_words.rows
+    for (_, _, _, _, here), (_, _, _, _, below) in zip(R, R[1:]):
+        for n, syl, at in here:
+            after = next((q for q in below if q[0] == n and q[2]), None)
+            if not at or not after or not syl or not after[1]:
+                continue
+            first, last = after[1][0], syl[-1]
+            between = range(at[1] + 1, after[2][0] + 1)
+            if (
+                not last["go"]
+                and last["t"][-1:].isalpha()
+                and between
+                and not any(p in song.starts for p in between)
+                and all(song.chars[p] == "-" for p in between[:-1])
+            ):
+                last["go"] = first["cont"] = True
 
 
 def fill(song):
@@ -2116,7 +2209,7 @@ def read_chords(row, notes, ocr, zone, S, song, warn, unit, pic, left):
                 f.update(g)
                 f["seen"] = True
         near = [w for w in want if abs(w["x"] - f["x"]) * S < 28]
-        if song and label(f) not in song.set and not any(same(f, c) for c in song.set.values()):
+        if song and song.set and label(f) not in song.set and not any(same(f, c) for c in song.set.values()):
             alike = [
                 w
                 for w in near
@@ -2532,6 +2625,8 @@ def finish_signs():
 
 
 def finish_xml(trees, song, info, flag, out):
+    if song:
+        go_on(song)
     fill(song)
     twins(trees)
     bars(trees, flag)
