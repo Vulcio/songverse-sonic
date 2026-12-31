@@ -6,7 +6,7 @@ from score import *
 
 ROOTS = {"Do": "C", "Ré": "D", "Re": "D", "Mi": "E", "Fa": "F", "Sol": "G", "La": "A", "Si": "B"}
 FRENCH = re.compile(
-    r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M|sus|dim|aug|add|[°ø+]|\(?b\d+\)?|\(?#\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?))?"
+    r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M|sus|dim|aug|add|[°ø+]|\(?b\d+\)?|\(?#\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*(x(?![a-zé])|[#b♯♭]?))?"
 )
 ENGLISH = {c: c for c in "ABCDEFG"}
 CH_ENGLISH = re.compile(
@@ -802,7 +802,7 @@ def harmony(c, off):
                 if v[1] in ("2", "4", "5", "6", "9", "11", "13"):
                     ty = "alter" if v[1] == "5" else "add"
                     deg += f"<degree><degree-value>{9 if v[1] == '2' else v[1]}</degree-value><degree-alter>{ {'b': -1, '#': 1}.get(v[0], 0) }</degree-alter><degree-type>{ty}</degree-type></degree>"
-    al = lambda a, t: {"#": f"<{t}>1</{t}>", "b": f"<{t}>-1</{t}>"}.get(a, "")
+    al = lambda a, t: {"#": f"<{t}>1</{t}>", "b": f"<{t}>-1</{t}>", "x": f"<{t}>2</{t}>"}.get(a, "")
     return (
         f'<harmony><root><root-step>{c["root"]}</root-step>{al(c["acc"], "root-alter")}</root><kind text="{escape(c["q"])}">{kind}</kind>'
         + (f"<bass><bass-step>{c['bass']}</bass-step>{al(c['bacc'], 'bass-alter')}</bass>" if c["bass"] else "")

@@ -275,6 +275,13 @@ def test_chords_printed_in_english(reader):
     assert reader.english(french) == french
 
 
+def test_a_chord_over_a_double_sharp(reader):
+    assert reader.aschord("Ré#/Fax")["bacc"] == "x"
+    assert reader.aschord("Sol#/S#")["bass"] == "B"
+    assert reader.aschord("SiPM7")["acc"] == "b"
+    assert "<bass-alter>2</bass-alter>" in reader.harmony(reader.aschord("Ré#/Fax"), 0)
+
+
 def test_a_letter_in_brackets_isnt_sung(reader):
     assert reader.syllables("comm(e)") == ["comm(e)"]
     assert len(reader.syllables("(Alléluia")) > 2

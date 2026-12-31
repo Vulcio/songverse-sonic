@@ -29,7 +29,7 @@ both the installer and the `Dockerfile`.
 ## Before every push
 
 ```sh
-pip install pytest librosa soundfile fastapi httpx boto3 python-multipart mir_eval pymupdf==2.3 fonttools
+pip install pytest librosa soundfile fastapi httpx boto3 python-multipart mir_eval pymupdf==2.3 fonttools pillow
 pip install --index-url https://download.pytorch.org/whl/cpu torch   # the chord tests skip without it
 python -m pytest tests
 for f in ct/*.sh install/*.sh docker/*.sh; do bash -n "$f" || exit 1; done   # one script at a time

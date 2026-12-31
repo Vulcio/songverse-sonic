@@ -250,6 +250,8 @@ def tidy(t):
     t = re.sub(r"(^|(?<=[\s\-–(.]))(DO|RÉ|RE|MI|FA|SOL|LA|SI)(?![A-Z]{2})", CAP, t)
     t = re.sub(r"(?<=[a-zé])\s?['\"”“´`](?=(m|dim|\d|sus|maj|aug))", "#", t)
     t = t.replace("#'", "#")
+    t = re.sub(r"(?<=[a-zé])P(?=M7)", "b", t)
+    t = re.sub(r"(?<=/)S#$", "Si#", t)
     t = re.sub(r"(?<=\d)[.,;:|]+(?=$|sus)", "", t)
     t = re.sub(r"(?<=[a-zé#b])[,|](?=(m|\d|sus))", "", t)
     t = re.sub(r"[.,;·]+(?=\s|$)", "", t)
@@ -2081,7 +2083,11 @@ def place(A, N_, S):
 
 
 def read_chords(row, notes, ocr, zone, S, song, warn, unit, pic, left):
-    B = [b for b in ocr if zone[0] < (b["y0"] + b["y1"]) / 2 < zone[1]]
+    B = [
+        b
+        for b in ocr
+        if zone[0] < (b["y0"] + b["y1"]) / 2 < zone[1] and not re.search(r"\bcapo\b", b["t"], re.I)  # "Capo 3, jouez en Sol"
+    ]
     found = []
     odd = []
     joined = []
@@ -2198,7 +2204,7 @@ def read_chords(row, notes, ocr, zone, S, song, warn, unit, pic, left):
         else:
             t_, a_, z_, b_ = f["box"]
             sl = a_ + (z_ - a_) / len(t_) * t_.index("/") if "/" in t_ else 1e9
-            for x, k_ in raised(pic, dict(b_, x0=a_ - 2, x1=z_), unit):
+            for x, k_ in raised(pic, dict(b_, x0=a_ - 2, x1=z_), unit, t_):
                 g = dict(f)
                 if x < sl + unit * 0.3 and not f["acc"]:
                     g["acc"] = k_
@@ -2278,7 +2284,7 @@ DIR = re.compile(
 )
 
 
-def raised(pic, b, unit):
+def raised(pic, b, unit, text=""):
     """the sharps and flats printed higher than their chord, which the text reader misses: [(x, '#' or 'b')]"""
     import numpy as np, cv2
 
@@ -2313,6 +2319,12 @@ def raised(pic, b, unit):
             and col[w // 2 - 1 : w // 2 + 1].mean() < 0.6
             and c[: max(1, q // 8)].mean() < 0.5
         ):
+            if (
+                re.search(r"\d$", text)
+                and "/" not in text
+                and not any(st[j][0] >= x + w - 1 and st[j][3] > unit * 0.5 for j in range(1, n))
+            ):
+                continue  # nothing after it: it's the figure the text ends with
             out.append((x0 + x + w / 2, "#"))
     return out
 
