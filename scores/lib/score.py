@@ -54,6 +54,12 @@ def find_staves(P, W):
         b = p.bbox
         if b[3] - b[1] <= 1 and b[2] - b[0] > 25:
             rows[round((b[1] + b[3]) / 2, 1)].append((b[0], b[2]))
+
+    def whole(L):  # not the little diagrams of chords side by side
+        size = sum(b - a for a, b in set(L))
+        return max(b - a for a, b in L) > 45 or size > 0.7 * (max(b for _, b in L) - min(a for a, _ in L))
+
+    rows = {y: L for y, L in rows.items() if whole(L)}
     ys = []
     for y in sorted(rows):
         x0, x1 = min(a for a, _ in rows[y]), max(b for _, b in rows[y])
@@ -66,7 +72,12 @@ def find_staves(P, W):
     out = []
     i = 0
     while i + 4 < len(ys):
-        g = [ys[i + k + 1][0] - ys[i + k][0] for k in range(4)]
+        g = [ys[i + k + 1][0] - ys[i + k][0] for k in range(5) if i + k + 1 < len(ys)]
+        same = lambda k: all(abs(ys[i + k][e] - ys[i][e]) < 6 for e in (1, 2))
+        if len(g) == 5 and 4 < g[0] < 12 and max(g) - min(g) < 0.4 and all(same(k) for k in range(1, 6)):
+            i += 6  # a guitar's six strings: the same music again, as numbers
+            continue
+        g = g[:4]
         if 4 < g[0] < 9 and max(g) - min(g) < 0.8 and max(abs(ys[i + k][1] - ys[i][1]) for k in range(5)) < 6:
             s = Staff()
             s.lines = [l[0] for l in ys[i : i + 5]]
@@ -252,11 +263,11 @@ def read_staff(st, G, P, warn):
                 continue
             small.append((e, v[0] if v else None))
             continue
-        q = step(g.y)
+        q = 4 if isinstance(g.sig, Stroke) else step(g.y)
         n = round(q)
         if abs(q - n) > 0.3 or not -9 < n < 17:
             continue
-        w = g.x1 - g.x if g.x1 - g.x > 4 else 6.7
+        w = g.x1 - g.x if 4 < g.x1 - g.x < 9 else 6.7
         own = None
         if g.sig != "whole":
             tl = 3.6 if isinstance(g.sig, Cross) else 2
@@ -301,6 +312,9 @@ def read_staff(st, G, P, warn):
             o.heads += e.heads
             ev.remove(e)
             lonely.append(e)
+    for e in ev:  # a stroke or a diamond alone in the bar, for the rhythm
+        if e.stem == 0 and e.base == 2 and all((round(h[2], 1), round(h[1], 1)) in st.cross for h in e.heads):
+            e.base = F(4)
     if len([e for e in ev if e.stem == 0 and e.base != 4]):
         warn("a note without a stem")
     # whole notes stacked at one place
@@ -318,6 +332,16 @@ def read_staff(st, G, P, warn):
             ):
                 e.heads += o.heads
                 ev.remove(o)
+    # a stroke hangs from its lower end: from here on it's where it crosses the middle line
+    st.strokes = set()
+    low = {(g.x, g.y) for g in S if isinstance(g.sig, Stroke) and g.y > top + 5 * sp}
+    for e in ev:
+        for i, h in enumerate(e.heads):
+            if (h[2], h[1]) in low:
+                e.heads[i] = (h[0], round(top + 4 * sp, 1), h[2])
+                e.y = e.heads[i][1]
+                st.strokes.add((round(h[2], 1), e.y))
+                st.cross.add((round(h[2], 1), e.y))
     # beams and flags
     beams = []
     for b, pts in quads:
@@ -507,7 +531,7 @@ def read_staff(st, G, P, warn):
         ((g.x + g.x1) / 2, g.y - 3, int(g.ch))
         for g in G
         if not g.sig
-        and g.ch in ("2", "3", "4", "5")
+        and g.ch in ("2", "3", "4", "5", "6")
         and "Times" in g.font
         and top - 22 < g.y < bot + 24
         and not (g.y < top - 3 and False)
@@ -621,7 +645,7 @@ def solve_(ev, T, tris, fix, alt=False):
         for vset in ({1, 0}, {-1, 0}, {1, -1, 0}):
             L = [e for e in ev if e.stem in vset]
             for i in range(len(L)):
-                for k in (2, 3, 4) if num != 5 else (4, 5):
+                for k in {5: (4, 5), 6: (5, 6)}.get(num, (2, 3, 4)):
                     grp = L[i : i + k]
                     if len(grp) < k or num == 4 and k < 3:
                         continue
@@ -634,6 +658,7 @@ def solve_(ev, T, tris, fix, alt=False):
                             2: (F(1, 2), F(1), F(2)),
                             4: (F(1), F(2)),
                             5: (F(5, 4), F(5, 2)),
+                            6: (F(3, 2), F(3)),
                         }[num]
                     ):
                         continue
@@ -651,6 +676,8 @@ def solve_(ev, T, tris, fix, alt=False):
                     if num == 3
                     else (5, 4)
                     if num == 5
+                    else (6, 4)
+                    if num == 6
                     else (2, 3)
                     if num == 2 or four
                     else (4, 3)
@@ -784,6 +811,30 @@ def solve_(ev, T, tris, fix, alt=False):
 
 
 # ---- a whole song
+def scale(items, W):
+    """the distances looked for are those of a staff 5.67 points from line to line: a smaller one is enlarged to it"""
+    ss = find_staves([i for i in items if isinstance(i, Path)], W)
+    own = any(isinstance(i, Glyph) and SIBELIUS.match(i.font) for i in items)
+    return round(5.67 / (2 * ss[0].sp), 3) if own and ss and 2 * ss[0].sp < 5.25 else 1
+
+
+def in_boxes(G, P):
+    """letters in a frame (A, B', "Capo 2") name a part of the song: taken out of the words and chords. Sibelius's only: JEM
+    frames other things"""
+    out = []
+    if not any(SIBELIUS.match(g.font) for g in G):
+        return G, out
+    for p in P:
+        x0, y0, x1, y1 = p.bbox
+        if p.kind == "stroke" and not p.curves and len(p.pts) >= 4 and 8 < x1 - x0 < 200 and 10 < y1 - y0 < 26:
+            own = [g for g in G if not g.sig and x0 < g.x < x1 and y0 < g.y < y1]
+            if own:
+                G = [g for g in G if g not in own]
+                own.sort(key=lambda g: g.x)
+                out.append((x0, y0, "".join(g.ch for g in own).strip()))
+    return G, out
+
+
 def read_song(path):
     doc = open_pdf(path)
     fonts = Fonts(doc)
@@ -792,8 +843,11 @@ def read_song(path):
     head = []
     for n in range(len(doc)):
         I, W, H = read_page(doc, n, fonts)
-        G = [i for i in I if isinstance(i, Glyph)]
+        k = scale(I, W)
+        I = enlarge(I, k)
+        W, H = W * k, H * k
         P = [i for i in I if isinstance(i, Path)]
+        G, boxed = in_boxes([i for i in I if isinstance(i, Glyph)], P)
         ss = find_staves(P, W)
         # bar lines drawn through a piano's two staves
         ls = [
@@ -820,6 +874,8 @@ def read_song(path):
                 min(s.bot + 40, (s.bot + dn) / 2 if dn - s.bot < 60 else dn - 12),
             )
             s.page = n + 1
+            s.k = k
+            s.boxed = [b for b in boxed if s.top - 60 < b[1] < s.top and all(o.top >= s.top or o.top < b[1] for o in ss)]
             s.voices = 1
             s.small = []
             s.glyphs = G
@@ -1095,6 +1151,13 @@ def bars_of(staves):
         for b0, b1, kind in edges:
             ev = [e for e in st.ev if prev - 1 <= e.x < b0 - 1]
             tm = [t for t in st.times if prev - 9 <= t[0] < b0 - 9]
+            if (
+                not ev
+                and b0 - prev > 45
+                and any(chord_font(g) and prev - 5 < g.x < b0 - 5 and st.top - 52 < g.y < st.top for g in st.glyphs)
+            ):  # left empty under its chords: nothing is sung
+                ev = [Ev(max([prev + 5] + [t[0] + 15 for t in tm]), st.top, F(4), True)]
+                ev[0].full = True
             if not ev and not any(prev - 1 <= e.x < b0 - 1 for e in st.small):
                 if kind in ("forward", "both"):
                     start = kind
@@ -1110,7 +1173,7 @@ def bars_of(staves):
             if tm and tm[-1][1:] != T:
                 T = new = tm[-1][1:]
             L = F(T[0] * 4, T[1]) if T else F(4)
-            tris = [t for t in st.tri if prev < t[0] < b0 and (t[2] in (3, 5) or T and T[1] == 8)]
+            tris = [t for t in st.tri if prev < t[0] < b0 and (t[2] in (3, 5, 6) or T and T[1] == 8)]
             sm = [e for e in st.small if prev - 1 <= e.x < b0 - 1]
             big = ev
             keep = [(e, e.base, e.dots, e.tri, e.full) for e in big]

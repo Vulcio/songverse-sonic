@@ -30,8 +30,8 @@ Uses homr (https://github.com/liebharc/homr), licensed under AGPL-3.0.
   corrects them.
 
 It was made for one songbook of about 1,500 songs, mostly one voice with chords. Other books haven't been
-tried. Chords are read as Do, Ré, Mi or as D, G, Em on pages that are pictures, and only as Do, Ré, Mi in music
-drawn by a notation program. The report says what it wasn't sure of; a sheet with nothing reported can still have a mistake.
+tried. Chords are read as Do, Ré, Mi or as D, G, Em on pages that are pictures and in sheets
+made with Sibelius, and only as Do, Ré, Mi in the ones other notation programs draw. The report says what it wasn't sure of; a sheet with nothing reported can still have a mistake.
 
 ## Use it
 

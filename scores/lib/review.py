@@ -122,7 +122,7 @@ def digital(info, path):
 
     def at(b, whole):
         st = b["st"]
-        r = R[st.page - 1]
+        r = R[st.page - 1] * st.k
         S = sys_.get(id(st)) or [st]
         S = S if whole else [st]
         return (

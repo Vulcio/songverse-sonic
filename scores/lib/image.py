@@ -3,7 +3,7 @@
 import re, json, os, copy, difflib, statistics, unicodedata, collections
 import xml.etree.ElementTree as ET
 from fractions import Fraction as F
-from write import harmony, CH, ROOT
+from write import FRENCH as CH, ROOTS as ROOT, harmony
 
 
 def fold(c):

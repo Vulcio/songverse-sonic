@@ -4,9 +4,13 @@ import re, statistics, unicodedata
 from xml.sax.saxutils import escape
 from score import *
 
-ROOT = {"Do": "C", "Ré": "D", "Re": "D", "Mi": "E", "Fa": "F", "Sol": "G", "La": "A", "Si": "B"}
-CH = re.compile(
+ROOTS = {"Do": "C", "Ré": "D", "Re": "D", "Mi": "E", "Fa": "F", "Sol": "G", "La": "A", "Si": "B"}
+FRENCH = re.compile(
     r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M|sus|dim|aug|add|[°ø+]|\(?b\d+\)?|\(?#\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?))?"
+)
+ENGLISH = {c: c for c in "ABCDEFG"}
+CH_ENGLISH = re.compile(
+    r"([A-G])\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M|sus|dim|aug|add|[°ø+]|\(?[b#♭♯]\d+\)?|\(|\)|\d|\s(?=[(\d]|maj|add|sus|dim|°))*)\s*(?:/\s*([A-G])\s*([#b♯♭]?))?"
 )
 SHARPISH = {"sharp": "#", "flat": "b"}
 
@@ -20,6 +24,16 @@ def text_rows(G, y0, y1, sizes, tol):
         else:
             rows.append([x])
     return [sorted(r, key=lambda g: g.x) for r in rows]
+
+
+def after_the_end(staves):
+    """the staves after the song's last bar line, when they only show how its chords are played"""
+    for i, st in enumerate(staves):
+        if st.bars and st.bars[-1][2] == "final" and i + 1 < len(staves):
+            rest = [e for s in staves[i + 1 :] for e in s.ev if not e.rest]
+            if rest and sum(len(e.heads) > 2 for e in rest) > 0.8 * len(rest):
+                return staves[i + 1 :]
+    return []
 
 
 def link(staves, bars):
@@ -152,7 +166,7 @@ def words(st, bars, sizeL, warn):
             continue
         w_ = [t[0] for t in toks]  # the next line's chords, or a name at the foot of the page
         if (
-            all(re.fullmatch(r"m?", re.sub(r"[\W\d_]", "", CH.sub("", t))) for t in w_)
+            all(re.fullmatch(r"m?", re.sub(r"[\W\d_]", "", FRENCH.sub("", t))) for t in w_)
             and any(t not in ("La", "Si", "Mi") for t in w_)
             or [t.lower() for t in w_] == ["inconnu"]
         ):
@@ -378,16 +392,18 @@ def words(st, bars, sizeL, warn):
     st.rows = [o[0] for o in out]
 
 
-def chords(st, bars, sizeC, warn):
+def chords(st, bars, sizeC, warn, english=False):
     lim = min([st.top - 2] + [h[1] for b in bars if b["st"] is st for e in b["ev"] for h in e.heads if h[1] < st.top])
     ys = max(st.textzone[0] + 2, st.top - 52)
     G = [
         g
         for g in st.glyphs
         if (not g.sig and ys < g.y < st.top - 1.5 and "Helv" not in g.font and 0.45 * sizeC < g.size < sizeC * 1.25)
+        and (not english or chord_font(g))
     ]
+    CH, ROOT, first = (CH_ENGLISH, ENGLISH, "ABCDEFG") if english else (FRENCH, ROOTS, "DRMFSL")
     # the line the names sit on
-    big = [g for g in G if g.ch in "DRMFSL" and abs(g.size - sizeC) < 1]
+    big = [g for g in G if g.ch and g.ch in first and abs(g.size - sizeC) < 1]
     if not big:
         st.names = []
         return []
@@ -691,13 +707,24 @@ def credits(head, name):
     low = [g for g in G if 60 < g.y < min(top - 28, 100) and g.size < 12 and "Helv" not in g.font]
     comp = " ".join(rows(lambda g: g in low and g.x > W * 0.4))
     lyr = " ".join(rows(lambda g: g in low and g.x <= W * 0.4))
+    other = not title and ss
+    if other:  # not laid out as JEM's: the largest letters over the music are its title, those at the right who wrote it
+        over = [g for g in G if not g.sig and g.y < top - 25 and g.ch.strip() and not chord_font(g)]
+        size = max((g.size for g in over), default=0)
+        if size > 15:
+            title = " ".join(rows(lambda g: g in over and g.size > size * 0.95))
+            comp = " ".join(rows(lambda g: g in over and g.size < size * 0.7 and g.x > W * 0.5))
+            comp = re.sub(r"\s*\bDOMAINE PUBLIC\b", "", comp).strip()
+            lyr = ""
     rights = []
     for G2, W, H, ss in head:
         R = text_rows(G2, 60, H, lambda g: g.size < 17 and "Helv" not in g.font, 4)
         for r in R:
             t = "".join((" " if i and g.x - r[i - 1].x1 > 1.4 else "") + g.ch for i, g in enumerate(r)).strip()
             if re.search(r"\b(19|20)\d\d\b", t):
-                rights.append("© " + re.sub(r"^\W+", "", t))
+                rights.append(t if other and "©" in t[1:] else "© " + re.sub(r"^\W+", "", t))
+    if other and any("©" in t[1:] for t in rights):  # a year beside the author's name isn't about rights
+        rights = [t for t in rights if "©" in t[1:]]
     return dict(
         title=re.sub(r"\s+", " ", title) or name, number=num, composer=comp, lyricist=lyr, rights="; ".join(rights)
     )
@@ -718,13 +745,14 @@ def keyalter(step, k):
 
 KIND = [
     (r"^$", "major"),
-    (r"^m$", "minor"),
+    (r"^(m|min)$", "minor"),
     (r"^7$", "dominant"),
     (r"^(7M|M7|maj7|Maj7)$", "major-seventh"),
-    (r"^m7$", "minor-seventh"),
+    (r"^(m|min)7$", "minor-seventh"),
     (r"^m(7M|M7|maj7|Maj7)$", "major-minor"),
     (r"^(sus|sus4|4|4sus)$", "suspended-fourth"),
     (r"^(sus2|2)$", "suspended-second"),
+    (r"^5$", "power"),
     (r"^6$", "major-sixth"),
     (r"^m6$", "minor-sixth"),
     (r"^9$", "dominant-ninth"),
@@ -846,6 +874,10 @@ def part_xml(bars):
             o.append(
                 '<direction placement="above"><direction-type><segno/></direction-type><sound segno="1"/></direction>'
             )
+        for name in b.get("parts", []):
+            o.append(
+                f'<direction placement="above"><direction-type><rehearsal>{escape(name)}</rehearsal></direction-type></direction>'
+            )
         if "coda" in d:
             o.append(
                 '<direction placement="above"><direction-type><coda/></direction-type><sound coda="1"/></direction>'
@@ -918,7 +950,8 @@ def part_xml(bars):
                     if h and e.stem and k == 0:
                         n += f"<stem>{'up' if e.stem > 0 else 'down'}</stem>"
                     if h and (round(h[2], 1), round(h[1], 1)) in b["st"].cross:
-                        n += "<notehead>x</notehead>"
+                        stroke = (round(h[2], 1), round(h[1], 1)) in b["st"].strokes
+                        n += f"<notehead>{'slash' if stroke else 'x'}</notehead>"
                     if h and k == 0 and getattr(e, "beam", None):
                         n += e.beam
                     no = ""
@@ -1119,6 +1152,10 @@ def convert(path, out=None):
     name = os.path.splitext(os.path.basename(path))[0]
     if not staves:
         return None, ["no digital staves"], None
+    if gone := after_the_end(staves):
+        staves = [st for st in staves if not any(st is o for o in gone)]
+        notes = [t for t in notes if not any((st.page, round(st.top)) == t[:2] for st in gone)]
+        rep.append((gone[0].page, 0, "chords printed after the end to show how they are played, left out"))
     np = max(st.part for st in staves) + 1
     parts = [bars_of([st for st in staves if st.part == p]) for p in range(np)]
     bars = [b for p in parts for b in p]
@@ -1150,10 +1187,13 @@ def convert(path, out=None):
         if not g.sig and st.top - 40 < g.y < st.top - 3 and g.ch in "DRMFSL" and g.size < sizeL - 0.8
     )
     sizeC = above.most_common(1)[0][0] if above else 9
+    own = collections.Counter(g.size for st in staves for g in st.glyphs if chord_font(g) and g.ch in ENGLISH)
+    if own:
+        sizeC = own.most_common(1)[0][0]
     for st in staves:
         w = lambda t, st=st: rep.append((st.page, round(st.top), t))
         words(st, bars, sizeL, w)
-        chords(st, bars, sizeC, w)
+        chords(st, bars, sizeC, w, bool(own))
     sung, heads_ = max(
         (
             (sum(len(e.words) > 0 for b in p for e in b["ev"]), sum(not e.rest for b in p for e in b["ev"]))
@@ -1165,6 +1205,12 @@ def convert(path, out=None):
         rep.append((1, 0, f"few words: {sung} of {heads_} notes have some"))
     level(parts, staves)
     marks([st for st in staves if not st.part], parts[0], sizeC)
+    for st in staves:
+        own = [b for b in parts[0] if b["st"] is st]
+        for x, _, name in st.boxed:
+            if own and re.search(r"\w", name):
+                b = next((b for b in own if x < b["x1"] - 10), own[-1])
+                b.setdefault("parts", []).append(name)
     finish(bars)
     beam(staves)
     jumps = [(i, t.lower(), b) for i, b in enumerate(parts[0]) for t in b.get("dirs", {})]

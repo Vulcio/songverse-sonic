@@ -67,6 +67,10 @@ class Cross(str):
     pass  # a head drawn as a cross: spoken, or a clap
 
 
+class Stroke(Cross):
+    pass  # a stroke across the staff: strummed, the rhythm alone
+
+
 OLD = {
     "c0": Cross("black"),
     "28": "mark",
@@ -135,6 +139,41 @@ MAESTRO = {
     ),
     **{19 + i: str(i) for i in range(10)},
 }  # its glyphs by place, for PDFs that name none
+
+
+# Sibelius's fonts come in families (Opus, Helsinki, Reprise, Inkpen2) that put the same sign at the same place: the common
+# ones where Maestro has them, and others in "Special"
+SIBELIUS = re.compile(r"(Opus|Helsinki|Reprise|Inkpen2?)(Special|Chords)?(Sans)?(Std)?$")
+SPECIAL = {
+    "65": "black",
+    "45": "half",
+    "25": "whole",
+    "aa": "dot",
+    "56": Stroke("black"),
+    "2b": Stroke("half"),
+}
+HARMONICS = {"4f": Cross("black"), "e2": Cross("half")}
+# a chord's name: signs of its own for what's written small beside its letter
+CHORD_NAMES = {"‹": "m", "¨": "b", "©": "#", "ˆ": "d", "„": "a", "“": "sus", "Œ": "m", "Š": "j", "º": "°"}
+
+
+def sibelius(font, ch):
+    """(the sign, its letter) of a character in one of Sibelius's fonts; None for another font"""
+    m_ = SIBELIUS.match(font)
+    if not m_:
+        return None
+    if m_[2] == "Chords":
+        return None, CHORD_NAMES.get(ch, ch)
+    try:
+        code = "%x" % ch[0].encode("mac_roman")[0] if ch else ""
+    except UnicodeEncodeError:
+        return None, ""  # drawn a second time, by its place in the font
+    return SPECIAL.get(code) if m_[2] else HARMONICS.get(code) or OLD.get(code), ""
+
+
+def chord_font(g):
+    m_ = SIBELIUS.match(g.font)
+    return bool(m_ and m_[2] == "Chords")
 
 
 def finale(font, ch, gid):
@@ -303,6 +342,11 @@ def read_page(doc, pno, fonts):
             if not pts:
                 continue
             b = box(pts)
+            wide = float(e.attrib.get("linewidth", 0)) * abs(mat(e.attrib["transform"])[0]) if t == "stroke_path" else 0
+            if 2.2 < wide < 5 and b[2] - b[0] < 0.1 and b[3] - b[1] > 10:  # a thick bar line drawn with one stroke
+                t = "fill_path"
+                b = (b[0] - wide / 2, b[1], b[2] + wide / 2, b[3])
+                pts = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3])]
             col = [float(v) for v in e.attrib.get("color", "0").split()]
             cs = e.attrib.get("colorspace", "")
             white = sum(col) == 0 if "CMYK" in cs else min(col) > 0.95
@@ -349,6 +393,8 @@ def read_page(doc, pno, fonts):
                         ch = toUnicode(MAC[gid]) or " "
                     if "Maestro" in font or font.startswith("Finale") and "Lyrics" not in font and "Text" not in font:
                         sym = finale(font, ch, gid)
+                    if own := sibelius(font, ch):
+                        sym, ch = own
                     if "BroadwayCopyist" in font:
                         sym = {"#": "sharp", "b": "flat"}.get(ch, sym)
                     items.append(Glyph(x, y, size, font, gid, ch, sym, x + adv))
@@ -364,6 +410,19 @@ def read_page(doc, pno, fonts):
                 for i in items
             ]
     return list(dict.fromkeys(_round(i) for i in items)), W, H
+
+
+def enlarge(items, k):
+    """a page printed smaller, as large as the others"""
+    if k == 1:
+        return items
+    by = lambda b: tuple(round(v * k, 1) for v in b)
+    return [
+        i._replace(x=round(i.x * k, 1), y=round(i.y * k, 1), x1=round(i.x1 * k, 1), size=round(i.size * k, 1))
+        if isinstance(i, Glyph)
+        else i._replace(pts=tuple(by(q) for q in i.pts), bbox=by(i.bbox))
+        for i in items
+    ]
 
 
 def mid(i):

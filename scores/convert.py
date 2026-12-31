@@ -22,7 +22,7 @@ os.environ["ORT_DISABLE_TELEMETRY"] = "1"
 
 NAME = "jem2xml"
 # A new version is offered for the songs an older one converted: raise it when what comes out changes.
-VERSION = 15
+VERSION = 16
 MAX_PAGES = int(os.getenv("SCORES_MAX_PAGES", "30"))
 # What a picture's report only mentions: put right by the converter, or a slip of the ChordPro file.
 FOR_INFORMATION = ("printed under th", "to have the song played", "written as a sixteenth", "cut at the bar line", "cut into two bars")

@@ -308,3 +308,106 @@ def test_a_word_goes_on_at_the_next_line(reader, tmp_path):
     assert lines(syllable("lu"), syllable("ia"), 7, 9) == (True, True)
     assert lines(syllable("ia"), syllable("gloire"), 10, 11) == (False, False)  # another word
     assert lines(syllable("lé"), syllable("ia"), 4, 9) == (False, False)  # some of it wasn't read
+
+
+class Sibelius:
+    """A page as Sibelius draws one: signs by their places in its fonts, a staff of 4.9 points from line to line."""
+
+    def __init__(self, page):
+        self.page, self.items, self.top = page, [], 0
+
+    def sign(self, x, y, ch, font="Helsinki", wide=6.2, size=19.6):
+        sig, letter = self.page.sibelius(font, ch) or (None, ch)
+        self.items.append(self.page.Glyph(x, y, size, font, None, letter, sig, x + wide))
+
+    def text(self, x, y, text, font="TimesNewRomanPSMT", size=10.6, wide=5):
+        for i, ch in enumerate(text):
+            self.sign(x + i * wide, y, ch, font, wide, size)
+
+    def line(self, x0, y0, x1, y1, kind="stroke"):
+        box = (x0, y0, x1, y1)
+        corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)] if kind == "fill" or min(x1 - x0, y1 - y0) > 5 else [(x0, y0), (x1, y1)]
+        self.items.append(self.page.Path(kind, corners, 0, box, False))
+
+    def staff(self, top, lines=5, gap=4.9):
+        self.top = top
+        for i in range(lines):
+            self.line(82, top + i * gap, 541, top + i * gap)
+
+    def bar_line(self, x, thick=False):
+        self.line(x, self.top, x, self.top + 19.6)
+        if thick:
+            self.line(x + 2.5, self.top, x + 5.3, self.top + 19.6, "fill")
+
+    def quarter(self, x, step, ch="e", font="HelsinkiSpecial"):
+        """`step`: how many places above the bottom line."""
+        y = self.top + 19.6 - step * 2.45
+        self.sign(x, y, ch, font)
+        self.line(x + 5.8, y - 17, x + 5.8, y - 1)
+
+
+@pytest.fixture()
+def drawn(monkeypatch):
+    pytest.importorskip("pymupdf")
+    for path in ("scores/lib", "scores"):
+        monkeypatch.syspath_prepend(str(ROOT / path))
+    import page as pages
+    import score
+    import write
+
+    def convert(page):
+        monkeypatch.setattr(score, "open_pdf", lambda path: [None])
+        monkeypatch.setattr(score, "Fonts", lambda doc: None)
+        monkeypatch.setattr(score, "read_page", lambda doc, n, fonts: (page.items, 612, 792))
+        return write.convert("song.pdf")
+
+    return Sibelius(pages), convert
+
+
+def test_a_sheet_made_with_sibelius(drawn):
+    import xml.etree.ElementTree as ET
+
+    page, convert = drawn
+    page.text(250, 70, "Quel beau nom", "Papyrus", 27, 12)
+    page.staff(150)
+    page.sign(85, 164.7, "&")
+    page.sign(105, 159.8, "4", size=23.7)
+    page.sign(105, 169.6, "4", size=23.7)
+    page.line(130, 112, 143, 126)
+    page.text(133, 123, "A", "TimesNewRomanPS-BoldMT", 10.8)
+    page.text(140, 140, "E‹7", "OpusChords", 12.9)
+    page.text(220, 140, "D(„ˆˆ2)/F©", "OpusChords", 12.9)
+    for x, step, word in ((140, 0, "Quel"), (170, 1, "beau"), (200, 2, "nom"), (230, 3, "Oh")):
+        page.quarter(x, step)
+        page.text(x, 195, word, wide=4)
+    page.bar_line(270)
+    page.text(280, 140, "A5", "OpusChords", 12.9)
+    for x in (280, 310, 340):
+        page.sign(x, 165.7, "V", "HelsinkiSpecial")
+        page.line(x + .5, 164, x + .5, 177)
+    page.sign(370, 159.8, "Œ")
+    page.bar_line(400)
+    page.text(440, 140, "G", "OpusChords", 12.9)  # nothing under it
+    page.bar_line(530, thick=True)
+    page.staff(260, lines=6, gap=7.2)  # the guitar's strings
+    page.staff(400)
+    page.sign(85, 414.7, "&")
+    for x in (140, 300):  # how a chord is played
+        for step in (0, 2, 4, 6):
+            page.quarter(x, step, "E")
+    page.bar_line(530)
+
+    xml, report, info = convert(page)
+    root = ET.fromstring(xml.encode())
+    assert root.findtext(".//work-title") == "Quel beau nom"
+    bars = root.findall(".//measure")
+    assert [[n.findtext("pitch/step") or "rest" for n in b.findall("note")] for b in bars] == [
+        ["E", "F", "G", "A"], ["B", "B", "B", "rest"], ["rest"]]
+    assert [n.findtext("lyric/text") for n in bars[0].findall("note")] == ["Quel", "beau", "nom", "Oh"]
+    assert [n.findtext("notehead") for n in bars[1].findall("note")] == ["slash", "slash", "slash", None]
+    chords = [(h.findtext("root/root-step"), h.find("kind").get("text"), h.findtext("bass/bass-step"),
+               h.findtext("bass/bass-alter")) for h in root.iter("harmony")]
+    assert chords == [("E", "m7", None, None), ("D", "add2", "F", "1"), ("A", "5", None, None), ("G", "", None, None)]
+    assert [r.text for r in root.iter("rehearsal")] == ["A"]
+    assert bars[-1].findtext("barline/bar-style") == "light-heavy"
+    assert [text for _, _, text in report] == ["chords printed after the end to show how they are played, left out"]
