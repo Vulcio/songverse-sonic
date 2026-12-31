@@ -9,6 +9,7 @@ from pymupdf import mupdf as m
 from fontTools.ttLib.standardGlyphOrder import standardGlyphOrder as MAC
 from fontTools.agl import toUnicode
 from glyphid import glyphs as outline
+import outlined
 
 Glyph = collections.namedtuple("Glyph", "x y size font gid ch sig x1")
 Path = collections.namedtuple("Path", "kind pts curves bbox white")
@@ -311,6 +312,7 @@ def read_page(doc, pno, fonts):
     items = []
     root = None
     depth_text = None
+    shapes = {}
 
     def inside(x, y):
         c = clips[-1]
@@ -359,6 +361,9 @@ def read_page(doc, pno, fonts):
             iy = min(b[3], c[3]) - max(b[1], c[1])
             if ix < -0.3 or iy < -0.3 or ix < 0.5 * (b[2] - b[0]) - 0.3 or iy < 0.5 * (b[3] - b[1]) - 0.3:
                 continue
+            if t == "fill_path" and curves > 5 and b[3] - b[1] < 50:
+                M = mat(e.attrib["transform"])
+                shapes[len(items)] = outlined.contours(e, lambda x, y: apply(M, x, y))
             items.append(
                 Path(
                     "fill" if t == "fill_path" else "dash" if curves and e.attrib.get("dash") else "stroke",
@@ -398,6 +403,8 @@ def read_page(doc, pno, fonts):
                     if "BroadwayCopyist" in font:
                         sym = {"#": "sharp", "b": "flat"}.get(ch, sym)
                     items.append(Glyph(x, y, size, font, gid, ch, sym, x + adv))
+    if not any(isinstance(i, Glyph) and i.sig in ("G", "F", "black", "half") for i in items):
+        items = named(items, shapes)
     for f in {
         i.font for i in items if isinstance(i, Glyph) and "Times" in i.font
     }:  # a font whose letters are only their places in it (6L for Si)
@@ -410,6 +417,22 @@ def read_page(doc, pno, fonts):
                 for i in items
             ]
     return list(dict.fromkeys(_round(i) for i in items)), W, H
+
+
+def named(items, shapes):
+    """the signs drawn as shapes, on a page without a music font, by their names"""
+    space = outlined.staff_space(
+        [(i.bbox[1], i.bbox[2] - i.bbox[0]) for i in items if isinstance(i, Path) and i.bbox[3] - i.bbox[1] < 1]
+    )
+    if not space:
+        return items
+    out = list(items)
+    for n, shape in shapes.items():
+        found = shape and outlined.sign(shape, space)
+        if found:
+            name, k, (x, y) = found
+            out[n] = Glyph(x, y, 4 * space * k, "Outlines", None, "", name, items[n].bbox[2])
+    return out
 
 
 def enlarge(items, k):

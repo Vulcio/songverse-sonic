@@ -124,12 +124,13 @@ def read_staff(st, G, P, warn):
     ]
     vert = sorted(set(vert))
     # bar lines
+    near = 0.32 if st.k == 1 else 0.7  # an enlarged staff's distances are less exact
     bl = []
     for x, a, b in vert:
         if (
             x > st.x0 + 2
-            and abs(a - top) < 0.32
-            and abs(b - bot) < 0.32
+            and abs(a - top) < near
+            and abs(b - bot) < near
             and not any(
                 abs(b - g.y) < 1.2 and abs(x - g.x1) < 1.5 or abs(a - g.y) < 1.2 and abs(x - g.x) < 0.9
                 for g in S
@@ -186,7 +187,7 @@ def read_staff(st, G, P, warn):
             kind = "both" if fwd and back else "forward" if fwd else "backward" if back else "double"
         st.bars.append((c[0], x, kind))
     isbar = lambda x, a, b: (
-        any(b0 - 0.5 <= x <= b1 + 0.5 for b0, b1, _ in st.bars) and abs(a - top) < 0.32 and abs(b - bot) < 0.32
+        any(b0 - 0.5 <= x <= b1 + 0.5 for b0, b1, _ in st.bars) and abs(a - top) < near and abs(b - bot) < near
     )
     stems = [v for v in vert if not isbar(*v)]
     # clef, key, time
@@ -300,14 +301,14 @@ def read_staff(st, G, P, warn):
             e.x = min(e.x, g.x)
     # a head its chord's stem doesn't reach
     for e in [e for e in ev if e.stem == 0 and e.base != 4]:
-        o = next(
-            (
-                o
-                for o in ev
-                if o is not e and o.stem and abs(o.x - e.x) < 1.5 and any(abs(h[1] - e.y) < 8 * sp for h in o.heads)
-            ),
-            None,
-        )
+        close = [
+            o
+            for o in ev
+            if o is not e and o.stem and abs(o.x - e.x) < 1.5 and any(abs(h[1] - e.y) < 8 * sp for h in o.heads)
+        ]
+        # the one whose stem runs beside it, of two voices at the same place
+        beside = [o for v, o in bystem.items() if any(o is q for q in close) and v[1] - 2 < e.y < v[2] + 2]
+        o = next(iter(beside or close), None)
         if o:
             o.heads += e.heads
             ev.remove(e)
@@ -431,7 +432,8 @@ def read_staff(st, G, P, warn):
             if 5 < dx - h[2] < 21 and abs(dy - h[1]) < (4.2 if e.heads else 8)
         ]
         if c:
-            e = min(c, key=lambda k: (round(abs(dy - k[1][1]) / 3.2), dx - k[1][2]))[0]
+            # between two heads, it's the lower one's: a note on a line has its dot above the line
+            e = min(c, key=lambda k: (round(abs(dy - k[1][1]) / 3.2), round(dx - k[1][2]), dy > k[1][1] + 1, -len(k[0].heads)))[0]
             for o in ev:  # one head for two voices: the dot is for both
                 if o is e or o.base == e.base and o.heads and o.heads == e.heads:
                     o.acc.setdefault("dots", set()).add((round(dy), dx))
@@ -814,7 +816,7 @@ def solve_(ev, T, tris, fix, alt=False):
 def scale(items, W):
     """the distances looked for are those of a staff 5.67 points from line to line: a smaller one is enlarged to it"""
     ss = find_staves([i for i in items if isinstance(i, Path)], W)
-    own = any(isinstance(i, Glyph) and SIBELIUS.match(i.font) for i in items)
+    own = any(isinstance(i, Glyph) and (i.font == "Outlines" or SIBELIUS.match(i.font)) for i in items)
     return round(5.67 / (2 * ss[0].sp), 3) if own and ss and 2 * ss[0].sp < 5.25 else 1
 
 
@@ -1085,7 +1087,10 @@ def slip(b):
     if len(r) == 1 and r[0].length() == over:
         ev.remove(r[0])
         lay()
-        say("the rest left out")
+        if r[0].full:  # the other voice's silence: nothing is wrong
+            b.update(ok=True, len=L)
+        else:
+            say("the rest left out")
         return
     d = [e for e in ev if e.dots == 1 and e.base / 2 == over]
     if len(d) == 1:

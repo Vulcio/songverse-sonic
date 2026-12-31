@@ -411,3 +411,58 @@ def test_a_sheet_made_with_sibelius(drawn):
     assert [r.text for r in root.iter("rehearsal")] == ["A"]
     assert bars[-1].findtext("barline/bar-style") == "light-heavy"
     assert [text for _, _, text in report] == ["chords printed after the end to show how they are played, left out"]
+
+
+def test_a_sheet_whose_signs_are_shapes(monkeypatch, tmp_path):
+    """An old Finale's PDF: no music font, each sign a filled outline, and two voices at one place."""
+    import math
+
+    pymupdf = pytest.importorskip("pymupdf")
+    for path in ("scores/lib", "scores"):
+        monkeypatch.syspath_prepend(str(ROOT / path))
+    import write
+
+    doc = pymupdf.open()
+    page = doc.new_page()
+    space, top = 4.55, 150
+    ink = {"color": None, "fill": (0, 0, 0)}
+
+    def oval(x, y, wide, high, tilt=0.0):
+        """Placed by its left edge and its middle, in eight curves."""
+        shape, cos, sin = page.new_shape(), math.cos(tilt), math.sin(tilt)
+        far = math.hypot(wide * cos, high * sin)
+        at = lambda u, v: pymupdf.Point(x + far + u * cos + v * sin, y - u * sin + v * cos)
+        k = 4 / 3 * math.tan(math.pi / 16)
+        for i in range(8):
+            a, b = i * math.pi / 4, (i + 1) * math.pi / 4
+            p = lambda t, d=0: at(wide * (math.cos(t) - d * math.sin(t)), high * (math.sin(t) + d * math.cos(t)))
+            shape.draw_bezier(p(a), p(a, k), p(b, -k), p(b))
+        shape.finish(**ink)
+        shape.commit()
+
+    def note(x, step, up=True, dotted=False):
+        y = top + 4 * space - step * space / 2
+        oval(x, y, 0.65 * space, 0.42 * space, 0.5)
+        stem = x + 1.13 * space if up else x + 0.1
+        page.draw_line((stem, y - 0.6), (stem, y - 16) if up else (stem, y + 16), width=0.4)
+        if dotted:
+            oval(x + 1.6 * space, y - (space / 2 if step % 2 == 0 else 0), 0.155 * space, 0.155 * space)
+
+    for i in range(5):
+        page.draw_line((70, top + i * space), (540, top + i * space), width=0.4)
+    for x in (300, 540):
+        page.draw_line((x, top + 0.3), (x, top + 4 * space - 0.3), width=0.4)
+    for x in (100, 150, 200, 250):
+        note(x, 4)
+    note(320, 4)
+    note(320, 2, up=False, dotted=True)  # the dot between the two is the lower one's
+    for x in (370, 420, 470):
+        note(x, 3)
+    doc.save(tmp_path / "song.pdf")
+
+    xml, _, info = write.convert(str(tmp_path / "song.pdf"))
+    assert len(info["bars"]) == 2
+    first, second = (bar["ev"] for bar in info["parts"][0])
+    assert [[h[0] for h in e.heads] for e in first] == [[4]] * 4
+    assert sorted((e.heads[0][0], e.dots) for e in second) == [(2, 1), (3, 0), (3, 0), (3, 0), (4, 0)]
+    assert "<dot/>" in xml

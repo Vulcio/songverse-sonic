@@ -87,6 +87,16 @@ def link(staves, bars):
                     L[-1].slur = R[0]
 
 
+def piano(staves, bars):
+    """a lower staff in the F clef with a note under less than half of the melody's isn't sung: a piano's left hand"""
+    notes = collections.defaultdict(list)
+    for b in bars:
+        notes[id(b["st"])] += [e.x for e in b["ev"] if not e.rest]
+    both = [(notes[id(st)], notes[id(st.low)]) for st in staves if st.low and st.low.clef == "F"]
+    high = sum(len({round(x) for x in a}) for a, _ in both)
+    return high > 40 and sum(any(abs(x - y) < 5 for y in b) for a, b in both for x in {round(x) for x in a}) < high / 2
+
+
 def words(st, bars, sizeL, warn):
     y0, y1 = st.bot + 3, st.textzone[1] + 4
     G = [g for g in st.glyphs if "Helv" not in g.font and "WP" not in g.font]
@@ -105,7 +115,7 @@ def words(st, bars, sizeL, warn):
     small = [e for e in notes if e.small]
     own = list(sing)
     lown = []
-    if st.low:  # words printed between two staves belong to whichever sings
+    if st.low and not st.played:  # words printed between two staves belong to whichever sings
         lown = sorted((e for b in bars if b["st"] is st.low for e in b["ev"] if not e.rest), key=lambda e: e.x)
         sing = sorted(
             sing + [e for e in lown if id(e) not in tied and not any(abs(o.x - e.x) < 5 for o in line)],
@@ -619,7 +629,7 @@ def marks(staves, bars, sizeC):
                 hooks.append(h)
         for h in hooks:
             near = [g for g in G if h[0] - 5 < g.x < h[0] + 60 and h[1] - 3 < g.y < h[1] + 22]
-            nums = label(near, h[0]) or label([g for g in near if g.x > h[0]], h[0])
+            nums = label(near, h[0]) or label([g for g in near if g.x > h[0]], h[0]) or worded(near)
             inb = [
                 b
                 for b in B
@@ -649,6 +659,12 @@ def marks(staves, bars, sizeC):
             inb[-1]["end-stop"] = True
             now = (h[0], h[1], h[2], inb[-1])
         open_ = now is not False and now[2] > B[-1]["x1"] - 12
+
+
+def worded(near):
+    """an ending named by where it goes: back to the verse, or on to the end"""
+    s = "".join(g.ch for g in sorted(near, key=lambda g: g.x) if g.ch.strip() and "Bold" in g.font and "Times" in g.font)
+    return [1] if re.match(r"(au|vers le)(couplet|refrain)", s) else [2] if re.match(r"([àa]la|pour)fin", s) else []
 
 
 def label(near, x):
@@ -1186,11 +1202,17 @@ def convert(path, out=None):
         for g in st.glyphs
         if not g.sig and st.top - 40 < g.y < st.top - 3 and g.ch in "DRMFSL" and g.size < sizeL - 0.8
     )
+    if not above:  # names as large as the words
+        above = collections.Counter(
+            g.size for st in staves for g in st.glyphs if not g.sig and st.top - 40 < g.y < st.top - 3 and g.ch in "DRMFSL"
+        )
     sizeC = above.most_common(1)[0][0] if above else 9
     own = collections.Counter(g.size for st in staves for g in st.glyphs if chord_font(g) and g.ch in ENGLISH)
     if own:
         sizeC = own.most_common(1)[0][0]
+    played = piano(staves, bars)
     for st in staves:
+        st.played = played
         w = lambda t, st=st: rep.append((st.page, round(st.top), t))
         words(st, bars, sizeL, w)
         chords(st, bars, sizeC, w, bool(own))
