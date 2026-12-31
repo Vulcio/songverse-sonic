@@ -14,5 +14,10 @@ DOCKERFILE
 trap 'docker rm -f "$name" >/dev/null' EXIT
 docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock sonic-lxc-check >/dev/null
 docker cp -q check.sh "$name:/root/check.sh"
+# systemd takes a moment to answer at all; before that, systemctl fails at once instead of waiting
+for _ in $(seq 60); do
+  docker exec "$name" test -S /run/systemd/private && break
+  sleep 0.5
+done
 docker exec "$name" systemctl is-system-running --wait || true
 docker exec "$name" bash /root/check.sh "$commit"
