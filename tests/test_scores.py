@@ -2,6 +2,7 @@
 import asyncio
 import importlib
 import json
+import os
 import sys
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -225,3 +226,24 @@ def test_the_converters_service_stops_a_long_one(server, monkeypatch, tmp_path):
     monkeypatch.setattr(server, "TIMEOUT", 0.5)
     long = TestClient(server.app).post("/convert", headers={"X-API-Key": "between-us"}, files={"file": ("a.pdf", PDF)})
     assert long.status_code == 422 and "more than" in long.json()["detail"]
+
+
+def test_every_model_runs_on_the_containers_processors(monkeypatch):
+    """Not on the machine's: ONNX Runtime ties a thread to each of those, and fails for the ones a container isn't given."""
+    import types
+
+    monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))
+    import omr
+
+    class InferenceSession:
+        def __init__(self, path_or_bytes, sess_options=None, providers=None):
+            self.options, self.providers = sess_options, providers
+
+    ort = types.SimpleNamespace(InferenceSession=InferenceSession, SessionOptions=types.SimpleNamespace)
+    omr.use_threads(ort, 3)
+    assert ort.InferenceSession("notes.onnx", providers=["CPU"]).options.intra_op_num_threads == 3
+    own = types.SimpleNamespace(intra_op_num_threads=0, kept=True)  # RapidOCR gives its own options
+    session = ort.InferenceSession("words.onnx", own, providers=["CPU"])
+    assert (session.options, session.providers) == (own, ["CPU"])
+    assert (own.intra_op_num_threads, own.kept) == (3, True)
+    assert 1 <= omr.cpus() <= (os.cpu_count() or 1)

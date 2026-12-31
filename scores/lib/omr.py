@@ -5,12 +5,35 @@ import sys, os, re, json, time
 import xml.etree.ElementTree as ET
 
 
+def cpus():
+    """The processors this process may use: in a container, fewer than the machine has."""
+    if hasattr(os, "sched_getaffinity"):
+        return len(os.sched_getaffinity(0))
+    return os.cpu_count() or 1
+
+
+def use_threads(ort, count):
+    """Every model runs on this many threads. Left to itself, ONNX Runtime counts the machine's cores and ties a thread to
+    each: in a container given only some of them that fails, one error a thread, and the count is wrong. homr has no
+    setting for it, so its sessions are made here. Before homr and RapidOCR are imported."""
+    session = ort.InferenceSession
+
+    class Session(session):
+        def __init__(self, path_or_bytes, sess_options=None, *args, **kwargs):
+            options = sess_options or ort.SessionOptions()
+            options.intra_op_num_threads = count
+            super().__init__(path_or_bytes, options, *args, **kwargs)
+
+    ort.InferenceSession = Session
+
+
 class Reader:
     def __init__(self):
         import logging
         import onnxruntime as ort
 
         ort.set_default_logger_severity(3)
+        use_threads(ort, cpus())
         import homr.main as h
         from homr.music_xml_generator import XmlGeneratorArguments, last_time_signatures
         from homr.onnx_providers import cuda_available
