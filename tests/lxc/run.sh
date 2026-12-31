@@ -8,8 +8,8 @@ name="sonic-lxc-check-$$"
 
 docker build -q -t sonic-lxc-check - <<'DOCKERFILE'
 FROM debian:13
-RUN apt-get update && apt-get install -y --no-install-recommends systemd ca-certificates curl python3 iproute2
-CMD ["/sbin/init"]
+RUN apt-get update && apt-get install -y --no-install-recommends systemd dbus ca-certificates curl python3 iproute2
+CMD ["/usr/lib/systemd/systemd"]
 DOCKERFILE
 trap 'docker rm -f "$name" >/dev/null' EXIT
 docker run -d --name "$name" --privileged --cgroupns=private --tmpfs /run --tmpfs /run/lock sonic-lxc-check >/dev/null
