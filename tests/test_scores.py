@@ -517,7 +517,7 @@ def test_chords_beside_other_words(drawn):
     for top, names in (
         (150, ((110, "La"), (220, "Mim"), (330, "Si"))),
         (300, ((110, "Do"), (119, "#"), (126, "m"), (220, "1.La"), (400, "D.S. al Fine"))),
-        (450, ((110, "Ré Mim"), (220, "Répéter"), (330, "Sol"))),
+        (450, ((110, "Ré Mim"), (220, "Répéter"), (330, "Sol7 b 9"))),
     ):
         page.staff(top)
         page.sign(85, top + 14.7, "&")
@@ -536,7 +536,7 @@ def test_chords_beside_other_words(drawn):
     assert chords == [
         (1, "A", None, ""), (2, "E", None, "m"), (3, "B", None, ""),
         (5, "C", "1", "m"), (6, "A", None, ""),
-        (9, "D", None, ""), (9, "E", None, "m"), (11, "G", None, ""),
+        (9, "D", None, ""), (9, "E", None, "m"), (11, "G", None, "7b9"),
     ]
 
 

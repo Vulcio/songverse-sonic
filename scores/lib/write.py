@@ -6,7 +6,7 @@ from score import *
 
 ROOTS = {"Do": "C", "Ré": "D", "Re": "D", "Mi": "E", "Fa": "F", "Sol": "G", "La": "A", "Si": "B"}
 FRENCH = re.compile(
-    r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M(?!i)|sus|dim|aug|add|[°ø+]|\(?b\d+\)?|\(?#\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*(x(?![a-zé])|[#b♯♭]?))?"
+    r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M(?!i)|sus|dim|aug|add|[°ø+]|\(?b\s?\d+\)?|\(?#\s?\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|[b#]\s?\d|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*(x(?![a-zé])|[#b♯♭]?))?"
 )
 ENGLISH = {c: c for c in "ABCDEFG"}
 CH_ENGLISH = re.compile(
