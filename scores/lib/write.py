@@ -6,7 +6,7 @@ from score import *
 
 ROOTS = {"Do": "C", "Ré": "D", "Re": "D", "Mi": "E", "Fa": "F", "Sol": "G", "La": "A", "Si": "B"}
 FRENCH = re.compile(
-    r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M|sus|dim|aug|add|[°ø+]|\(?b\d+\)?|\(?#\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*(x(?![a-zé])|[#b♯♭]?))?"
+    r"(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*([#b♯♭]?)\s*((?:maj|Maj|min|m(?!i)|M(?!i)|sus|dim|aug|add|[°ø+]|\(?b\d+\)?|\(?#\d+\)?|\d(?!\s?[èe])|\s(?=(?:sus|maj|Maj|dim|aug|add|\d(?!\s?[èe])|m\b)))*)\s*(?:/\s*(Do|R[ée]|Mi|Fa|Sol|La|Si)\s*(x(?![a-zé])|[#b♯♭]?))?"
 )
 ENGLISH = {c: c for c in "ABCDEFG"}
 CH_ENGLISH = re.compile(
@@ -426,7 +426,9 @@ def chords(st, bars, sizeC, warn, english=False):
     def worth(y):
         r = sorted((g for g in G if abs(g.y - y) < 1.6 and abs(g.size - sizeC) < 1 and g.ch.strip()), key=lambda g: g.x)
         s = "".join(("|" if i and g.x - r[i - 1].x1 > 7 else "") + g.ch for i, g in enumerate(r))
-        return 2 * sum(m_.end() - m_.start() for m_ in CH.finditer(s)) - len(s), y
+        # names standing alone make it their line, whatever is printed beside them: "D.S. al Fine", an ending's number
+        alone = sum(len(t) for t in re.split(r"(?:\d[.,])+|\|", s) if CH.fullmatch(t))
+        return alone or 2 * sum(m_.end() - m_.start() for m_ in CH.finditer(s)) - len(s), y
 
     good, base = max(worth(round(g.y)) for g in big)
     if good <= 0:
@@ -465,6 +467,8 @@ def chords(st, bars, sizeC, warn, english=False):
     out = []
     rest = s
     for m_ in CH.finditer(s):
+        if re.match(r"[a-zéè]{2}", s[m_.end() :]) and s[m_.end() - 1] != " ":  # a word that starts as a name does: "Répéter"
+            continue
         g = pos[m_.start()]
         q = re.sub(r"[\s()]", "", m_.group(3) or "")
         out.append(

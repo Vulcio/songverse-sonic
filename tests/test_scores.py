@@ -509,6 +509,37 @@ def test_where_a_sheet_sends_back_to(drawn):
     ]
 
 
+def test_chords_beside_other_words(drawn):
+    """Names on a line that also has "D.S. al Fine", an ending's number or a name cut by its sharp; a word that starts as one."""
+    import xml.etree.ElementTree as ET
+
+    page, convert = drawn
+    for top, names in (
+        (150, ((110, "La"), (220, "Mim"), (330, "Si"))),
+        (300, ((110, "Do"), (119, "#"), (126, "m"), (220, "1.La"), (400, "D.S. al Fine"))),
+        (450, ((110, "Ré Mim"), (220, "Répéter"), (330, "Sol"))),
+    ):
+        page.staff(top)
+        page.sign(85, top + 14.7, "&")
+        for x in (110, 220, 330, 440):
+            for i in range(4):
+                page.quarter(x + i * 24, i)
+                page.text(x + i * 24, top + 45, "la", "Times", 12, 4)
+            page.bar_line(x + 105 if x < 440 else 530)
+        for x, name in names:
+            page.text(x, top - 10, name, "Times", 9, 4)
+
+    xml, _, _ = convert(page)
+    bars = ET.fromstring(xml.encode()).findall(".//measure")
+    chords = [(i + 1, h.findtext("root/root-step"), h.findtext("root/root-alter"), h.find("kind").get("text"))
+              for i, b in enumerate(bars) for h in b.iter("harmony")]
+    assert chords == [
+        (1, "A", None, ""), (2, "E", None, "m"), (3, "B", None, ""),
+        (5, "C", "1", "m"), (6, "A", None, ""),
+        (9, "D", None, ""), (9, "E", None, "m"), (11, "G", None, ""),
+    ]
+
+
 def test_a_staff_drawn_as_one_path(monkeypatch):
     pymupdf = pytest.importorskip("pymupdf")
     monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))
