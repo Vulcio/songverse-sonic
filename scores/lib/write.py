@@ -521,7 +521,7 @@ def chords(st, bars, sizeC, warn, english=False):
 TIMES = r"(?:(?:\d(?:[eè]?[rm]?[eè](?:re|me)?)?|[Dd]erni[eè]re) ?:? ?fois ?:? ?)?"
 DIR = re.compile(
     TIMES
-    + r"(?:D\. ?[Ss]\b\.?|D\. ?C\b\.?|\bD[SC]\b)(?: ?al (?:Fine?|[Cc]oda|CODA))?(?: al\b| à la\b)?|"
+    + r"(?:D\. ?[Ss]\b\.?|D\. ?C\b\.?|\bD[SC]\b)(?: ?al (?:[Ff]ine?|[Cc]oda|CODA))?(?: al\b| à la\b)?|"
     + TIMES
     + r"\b(?:[Aa]l|[Tt]o|à la) ?(?:[Cc]oda?|CODA|[Ss]egno|S)\b|"
     + TIMES
@@ -562,6 +562,9 @@ def marks(staves, bars, sizeC):
                 at += [g] * len(g.ch)
             if st is staves[0] and re.search(r"\b[A-Z]\. ?[A-Z]\.,|[A-Z]\. ?et\b|\bet [A-Z]\.", s):
                 continue  # who wrote it: D.C. et I.P.
+            if s.endswith("D.") and r[-1].x1 > B[-1]["x1"] - 6:
+                s += "S." if any(o.segno for o in staves) else "C."  # cut by the edge of the page
+                at += [r[-1]] * 2
             for m_ in DIR.finditer(s):
                 g, e = at[m_.start()], at[m_.end() - 1]
                 t = re.sub(
@@ -595,6 +598,10 @@ def marks(staves, bars, sizeC):
             o = min(near, key=lambda o: min(abs(x - o[1]), abs(o[0] - x)), default=None)
             b = next((b for b in B if x < b["x1"] - 4), None)
             starts = b and (x < B[0]["x0"] + 60 or B.index(b) and x < b["x0"] + 14 and B[B.index(b) - 1]["right"])
+            own = [c for p, c in zip(B, B[1:]) if p["right"] and abs(x - c["x0"]) < 16]
+            if o and own and re.match(r"D\.? ?[SC]", o[3]) and not re.search(r" (al|à la)$", o[3]):
+                own[0].setdefault("dirs", {})["coda"] = x  # past the bar that sends back: the coda's own
+                continue
             if o and len(o) > 4:  # its sign is found already: this one is the coda's own
                 if starts:
                     b.setdefault("dirs", {})["coda"] = x
@@ -632,9 +639,18 @@ def marks(staves, bars, sizeC):
                 o[0] <= h[0] and h[2] <= o[2] + 2 for o in hooks
             ):
                 hooks.append(h)
-        for h in hooks:
-            near = [g for g in G if h[0] - 5 < g.x < h[0] + 60 and h[1] - 3 < g.y < h[1] + 22]
-            nums = label(near, h[0]) or label([g for g in near if g.x > h[0]], h[0]) or worded(near)
+        for k, h in enumerate(hooks):
+            near = [g for g in G if h[0] - 5 < g.x < h[0] + 60 and h[1] - 3 < g.y < min(h[1] + 24, max(h[1] + 22, st.top - 5))]
+            within = [g for g in near if g.x < h[2]]  # not the number of the ending beside it
+            nums = label(within, h[0]) or label([g for g in within if g.x > h[0]], h[0]) or worded(near)
+            if not nums:  # printed over the chord's name
+                nums = label([g for g in within if g.x < h[0] + 22 and g.ch in "123456789.,-"], h[0])
+            if not nums and len(hooks) > k + 1:  # the first's bracket drawn only from its middle on: its number is further left
+                two = hooks[k + 1]
+                y = [g.y for g in G if g.ch == "2" and two[0] - 5 < g.x < two[0] + 14 and two[1] < g.y < two[1] + 22]
+                one = [g for g in G if y and g.ch in "1." and abs(g.y - y[0]) < 3 and g.x < h[0]]
+                if len(one) == 2 and label(one, one[0].x) == [1] and not any(one[0].x < b["x0"] < h[0] for b in B[1:]):
+                    nums, h = [1], (one[0].x - 4, *h[1:])
             inb = [
                 b
                 for b in B
@@ -666,6 +682,22 @@ def marks(staves, bars, sizeC):
         open_ = now is not False and now[2] > B[-1]["x1"] - 12
 
 
+def unread(staves):
+    """whether the sheet has a "Fine" somewhere, and a music sign over a staff that isn't known: what a jump misses may be there"""
+    fine = odd = False
+    for st in staves:
+        G = sorted((g for g in st.glyphs if not g.sig and g.ch.strip()), key=lambda g: g.x)
+        for y in {round(g.y) for g in G}:
+            s = "".join(g.ch for g in G if abs(g.y - y) <= 1.6)
+            fine = fine or bool(re.search(r"(?<!al)(?<!sus)fine?(?![a-zà-ÿ])", s, re.I))
+        odd = odd or any(
+            st.top - 60 < g.y < st.top
+            and (re.match("Maestro|Petrucci|Leipzig|Opus", g.font) or "\ue000" <= g.ch[0] <= "\uf8ff" or g.ch == "\ufffd")
+            for g in G
+        )
+    return fine, odd
+
+
 def worded(near):
     """an ending named by where it goes: back to the verse, or on to the end"""
     s = "".join(g.ch for g in sorted(near, key=lambda g: g.x) if g.ch.strip() and "Bold" in g.font and "Times" in g.font)
@@ -682,9 +714,10 @@ def label(near, x):
             rows.append([g])
     for r in rows:
         r.sort(key=lambda g: g.x)
-        s = "".join(g.ch for g in r).replace(" ", "")
         if r[0].x > x + 34:
             continue
+        gap = next((i for i in range(1, len(r)) if r[i].x - r[i - 1].x1 > 14), None)
+        s = "".join(g.ch for g in r[:gap]).replace(" ", "")  # what's further on is a chord's, or the next ending's
         o = r"(?:[eè]?[rm]?[eè](?:re|me)?)"
         m_ = re.match(rf"(\d{o}?(?:(?:[.,&\-]+|et)\d(?!\d){o}?)*)([.,]|fois|(?=\D|$))", s)
         if not m_:
@@ -693,7 +726,7 @@ def label(near, x):
         v = [int(d) for d in re.findall(r"\d", t)]
         if len(v) == 1 and not (m_.group(2) or re.search("[eè]", t)):
             continue  # a triplet's 3
-        if re.fullmatch(r"\d-\d", t) and v[0] < v[1]:
+        if re.fullmatch(r"\d[.,]?-\d", t) and v[0] < v[1]:
             v = list(range(v[0], v[1] + 1))
         return sorted(set(v))
     return []
@@ -1253,9 +1286,16 @@ def convert(path, out=None):
     beam(staves)
     jumps = [(i, t.lower(), b) for i, b in enumerate(parts[0]) for t in b.get("dirs", {})]
     have = lambda r: any(re.search(r, t) for _, t, _ in jumps)
+    fine, odd = unread(staves)
     for i, t, b in jumps:
         say = (
-            "it goes back to a sign (segno) that was not found"
+            "the sign (segno) it goes back to isn't printed on the sheet"
+            if re.search(r"d\.? ?s|al segno", t) and not have("^segno$") and not odd
+            else "nothing that goes back to this sign (segno) is printed on the sheet"
+            if t == "segno" and not have(r"d\.? ?s|al segno|^d\.$") and not odd
+            else 'no "Fine" is printed on the sheet'
+            if "al fin" in t and not have("^fine?$") and not fine
+            else "it goes back to a sign (segno) that was not found"
             if re.search(r"d\.? ?s|al segno", t) and not have("^segno$")
             else "nothing found that goes back to this sign (segno)"
             if t == "segno" and not have(r"d\.? ?s|al segno")

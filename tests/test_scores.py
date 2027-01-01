@@ -461,6 +461,54 @@ def test_a_sheet_made_with_musescore(drawn):
     assert report == []
 
 
+def test_where_a_sheet_sends_back_to(drawn):
+    """Endings "1.-3." and "4." side by side, a coda on the line that sends to it, and what isn't printed at all."""
+    import xml.etree.ElementTree as ET
+
+    page, convert = drawn
+
+    def music(top, coda=None, segno=None):
+        page.staff(top)
+        page.sign(85, top + 14.7, "&")
+        for x in (110, 220, 330, 440):
+            for i in range(4):
+                page.quarter(x + i * 24, i)
+            page.bar_line(x + 105 if x < 440 else 530)
+        for x, ch in ((coda, "\ufb01"), (segno, "%")):
+            if x:
+                page.items.append(page.page.Glyph(x, top - 8, 19.6, "Petrucci", None, ch, page.page.finale("Petrucci", ch, 1), x + 9))
+
+    def bracket(x0, x1, number):
+        y = page.top - 24
+        page.line(x0, y, x1, y)
+        page.line(x0, y, x0, y + 6)
+        page.text(x0 + 4, y + 14, number, wide=4)
+
+    music(150, segno=90)
+    page.text(480, 142, "al Coda", wide=4)
+    page.sign(110, 159.8, "4", size=23.7)
+    page.sign(110, 169.6, "4", size=23.7)
+    page.items.append(page.page.Glyph(512, 142, 19.6, "Maestro", None, "\xab", page.page.finale("Maestro", "\xab", 1), 521))
+    music(300)
+    bracket(220, 323, "1.-3.")
+    bracket(326, 433, "4.")
+    music(450, coda=328)
+    page.line(323, 450, 323, 469.6)  # a double line before the coda
+    page.text(270, 442, "D.S. al Coda", wide=4)
+    page.text(480, 442, "D.C. al fine", wide=4)
+
+    xml, report, _ = convert(page)
+    bars = ET.fromstring(xml.encode()).findall(".//measure")
+    at = lambda tag: [i + 1 for i, b in enumerate(bars) if b.find(f".//direction-type/{tag}") is not None]
+    endings = [(i + 1, e.get("number")) for i, b in enumerate(bars) for e in b.iter("ending") if e.get("type") == "start"]
+    assert endings == [(6, "1, 2, 3"), (7, "4")]
+    assert at("segno") == [1]
+    assert at("coda") == [11]
+    assert [t for _, _, t in report if "few words" not in t] == [
+        'bar 12: d.c. al fine: no "Fine" is printed on the sheet'
+    ]
+
+
 def test_a_staff_drawn_as_one_path(monkeypatch):
     pymupdf = pytest.importorskip("pymupdf")
     monkeypatch.syspath_prepend(str(ROOT / "scores" / "lib"))

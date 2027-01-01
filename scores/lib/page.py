@@ -154,6 +154,7 @@ MAESTRO = {
         )
     ),
     **{19 + i: str(i) for i in range(10)},
+    171: "\xab",
 }  # its glyphs by place, for PDFs that name none
 
 
@@ -229,13 +230,15 @@ def chord_font(g):
 
 
 def finale(font, ch, gid):
-    if font == "Maestro" and (not ch or "\ue000" <= ch[0] <= "\uf8ff") and gid in MAESTRO:
+    if font == "Maestro" and (not ch or "\ue000" <= ch[0] <= "\uf8ff" or ch == "\ufffd") and gid in MAESTRO:
         ch = MAESTRO[gid]
     c = ord(ch[0]) if ch else 0
     if font.startswith("FinaleMaestro") or 0xE000 <= c < 0xF000:
         return SMUFL.get(c)
     if gid == 177:
         return "8-rest"
+    if font == "Maestro" and ch == "\xab":
+        return "coda"  # its other one, that OLD's other fonts don't have
     if c < 0x100 and "%x" % c in OLD:
         return OLD["%x" % c]
     try:
@@ -463,7 +466,7 @@ def read_page(doc, pno, fonts):
                         and gid < 258
                     ):
                         ch = toUnicode(MAC[gid]) or " "
-                    if "Maestro" in font or font.startswith("Finale") and "Lyrics" not in font and "Text" not in font:
+                    if "Maestro" in font or font == "Petrucci" or font.startswith("Finale") and "Lyrics" not in font and "Text" not in font:
                         sym = finale(font, ch, gid)
                     if own := sibelius(font, ch):
                         sym, ch = own
